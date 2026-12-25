@@ -31,22 +31,22 @@ class GeminiEngine {
         config: ProjectConfig,
         onLog: (String) -> Unit
     ): Pair<List<GeneratedFile>, String> {
-        val systemPrompt = """
-            You are MinxForge AI, a senior software architect and autonomous build engineer.
-            Plan the architecture carefully before writing code.
-            Generate a complete, compilable, production-ready project with NO placeholders, NO TODOs, and a working .github/workflows/build.yml that builds and uploads the final artifact (${config.type.extension}) using actions/upload-artifact@v4.
-
-            STRICT OUTPUT FORMAT:
-            Return ONLY a valid JSON object matching this exact schema (no extra commentary):
-            {
-              "files": [
-                {
-                  "path": "relative/path/to/file",
-                  "content": "full complete file content"
-                }
-              ]
-            }
-        """.trimIndent()
+        val systemPrompt = buildString {
+            appendLine("You are MinxForge AI, a senior software architect and autonomous build engineer.")
+            appendLine("Plan the architecture carefully before writing code.")
+            appendLine("Generate a complete, compilable, production-ready project with NO placeholders, NO TODOs, and a working .github/workflows/build.yml that builds and uploads the final artifact (${config.type.extension}) using actions/upload-artifact@v4.")
+            appendLine()
+            appendLine("STRICT OUTPUT FORMAT:")
+            appendLine("Return ONLY a valid JSON object matching this exact schema (no extra commentary):")
+            appendLine("{")
+            appendLine("  \"files\": [")
+            appendLine("    {")
+            appendLine("      \"path\": \"relative/path/to/file\",")
+            appendLine("      \"content\": \"full complete file content\"")
+            appendLine("    }")
+            appendLine("  ]")
+            appendLine("}")
+        }
 
         val platformDetails = when (config.type) {
             ProjectType.MC_PLUGIN -> "Platform: ${config.pluginPlatform.displayName} \vert{} Version:${config.pluginVersion}"
@@ -54,18 +54,19 @@ class GeminiEngine {
             ProjectType.ANDROID_APP -> "Platform: Android (Jetpack Compose + Material 3)"
         }
 
-        val userPrompt = """
-            Project Name: ${config.projectName}
-            Project Type: ${config.type.displayName} (${config.type.extension})$platformDetails
-            Description & Requirements:
-            ${config.prompt}
-
-            Include:
-            1. All build configuration files (pom.xml or build.gradle.kts / settings.gradle.kts / gradle.properties).
-            2. All complete source code files with proper imports and error handling.
-            3. Resource/config files (plugin.yml, fabric.mod.json, AndroidManifest.xml, etc. as needed).
-            4. .github/workflows/build.yml configured with the correct Java version (Java 21 for Paper/Minecraft 1.20.5+/1.21+ or Java 17 for Android), building the artifact and uploading it via actions/upload-artifact@v4.
-        """.trimIndent()
+        val userPrompt = buildString {
+            appendLine("Project Name: ${config.projectName}")
+            appendLine("Project Type: ${config.type.displayName} (${config.type.extension})")
+            appendLine(platformDetails)
+            appendLine("Description & Requirements:")
+            appendLine(config.prompt)
+            appendLine()
+            appendLine("Include:")
+            appendLine("1. All build configuration files (pom.xml or build.gradle.kts / settings.gradle.kts / gradle.properties).")
+            appendLine("2. All complete source code files with proper imports and error handling.")
+            appendLine("3. Resource/config files (plugin.yml, fabric.mod.json, AndroidManifest.xml, etc. as needed).")
+            appendLine("4. .github/workflows/build.yml configured with the correct Java version (Java 21 for Paper/Minecraft 1.20.5+/1.21+ or Java 17 for Android), building the artifact and uploading it via actions/upload-artifact@v4.")
+        }
 
         val (rawResponse, usedModel) = callGeminiWithFallback(
             apiKey = apiKey,
@@ -86,40 +87,40 @@ class GeminiEngine {
         errorLog: String,
         onLog: (String) -> Unit
     ): Pair<List<GeneratedFile>, String> {
-        val systemPrompt = """
-            You are MinxForge AI, an expert debugging and build-repair engineer.
-            Analyze the GitHub Actions failure log and the existing project files.
-            Fix ALL compilation errors, missing imports, dependency/version mismatches, and workflow issues.
-            Always return the FULL updated content for every file you modify or add.
-
-            STRICT OUTPUT FORMAT:
-            Return ONLY a valid JSON object matching this exact schema (no extra commentary):
-            {
-              "files": [
-                {
-                  "path": "relative/path/to/file",
-                  "content": "complete fixed file content"
-                }
-              ]
-            }
-        """.trimIndent()
+        val systemPrompt = buildString {
+            appendLine("You are MinxForge AI, an expert debugging and build-repair engineer.")
+            appendLine("Analyze the GitHub Actions failure log and the existing project files.")
+            appendLine("Fix ALL compilation errors, missing imports, dependency/version mismatches, and workflow issues.")
+            appendLine("Always return the FULL updated content for every file you modify or add.")
+            appendLine()
+            appendLine("STRICT OUTPUT FORMAT:")
+            appendLine("Return ONLY a valid JSON object matching this exact schema (no extra commentary):")
+            appendLine("{")
+            appendLine("  \"files\": [")
+            appendLine("    {")
+            appendLine("      \"path\": \"relative/path/to/file\",")
+            appendLine("      \"content\": \"complete fixed file content\"")
+            appendLine("    }")
+            appendLine("  ]")
+            appendLine("}")
+        }
 
         val fileSummary = existingFiles.joinToString("\n\n") { file ->
             "--- FILE: ${file.path} ---\n${file.content.take(4000)}"
         }
 
-        val userPrompt = """
-            Project Name: ${config.projectName}
-            Project Type: ${config.type.displayName}
-
-            ERROR LOG FROM GITHUB ACTIONS:
-            ${errorLog.take(6000)}
-
-            CURRENT PROJECT FILES:
-            $fileSummary
-
-            Return only the complete fixed/new files needed to make GitHub Actions pass with a green check and upload the artifact.
-        """.trimIndent()
+        val userPrompt = buildString {
+            appendLine("Project Name: ${config.projectName}")
+            appendLine("Project Type: ${config.type.displayName}")
+            appendLine()
+            appendLine("ERROR LOG FROM GITHUB ACTIONS:")
+            appendLine(errorLog.take(6000))
+            appendLine()
+            appendLine("CURRENT PROJECT FILES:")
+            appendLine(fileSummary)
+            appendLine()
+            appendLine("Return only the complete fixed/new files needed to make GitHub Actions pass with a green check and upload the artifact.")
+        }
 
         val (rawResponse, usedModel) = callGeminiWithFallback(
             apiKey = apiKey,
