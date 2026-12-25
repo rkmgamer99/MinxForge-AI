@@ -3,7 +3,8 @@ package com.minxforge.ai
 enum class ProjectType(val displayName: String, val extension: String) {
     ANDROID_APP("Android App", ".apk"),
     MC_PLUGIN("Minecraft Plugin", ".jar"),
-    MC_MOD("Minecraft Mod", ".jar")
+    MC_MOD("Minecraft Mod", ".jar"),
+    SCRIPT("Script / install.sh", ".sh")
 }
 
 enum class PluginPlatform(val displayName: String) {
