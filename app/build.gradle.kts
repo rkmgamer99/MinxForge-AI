@@ -68,8 +68,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    // Firebase BoM & Authentication
-    implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
+    // Firebase BoM & Authentication (Compatible with Kotlin 2.0.21)
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
     implementation("com.google.firebase:firebase-auth")
 
     // Coroutines (for smooth background auto-fix loop)
