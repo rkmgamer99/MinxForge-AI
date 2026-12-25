@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "700238699438",
+    "project_id": "minxforge-ai",
+    "storage_bucket": "minxforge-ai.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:700238699438:android:7a81ae576f75f4f8a8463f",
+        "android_client_info": {
+          "package_name": "com.minxforge.ai"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB3AydSd3dlje7fIV_j9U5slOzpv3loVBo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
