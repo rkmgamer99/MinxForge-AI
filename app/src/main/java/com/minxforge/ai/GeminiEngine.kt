@@ -51,20 +51,20 @@ class GeminiEngine {
         }
 
         val platformDetails = when (config.type) {
-            ProjectType.MC_PLUGIN -> "Platform: ${config.pluginPlatform.displayName} \vert{} Version:${config.pluginVersion}"
-            ProjectType.MC_MOD -> "Mod Loader: ${config.modLoader.displayName} \vert{} Version:${config.modVersion}"
-            ProjectType.ANDROID_APP -> "Platform: Android (Jetpack Compose + Material 3)"
+            ProjectType.MC_PLUGIN -> "Platform: " + config.pluginPlatform.displayName + " Version: " + config.pluginVersion
+            ProjectType.MC_MOD -> "Mod Loader: " + config.modLoader.displayName + " Version: " + config.modVersion
+            ProjectType.ANDROID_APP -> "Platform: Android Jetpack Compose Material 3"
         }
 
         val userPrompt = buildString {
-            appendLine("Project Name: ${config.projectName}")
-            appendLine("Project Type: ${config.type.displayName} (${config.type.extension})")
+            appendLine("Project Name: " + config.projectName)
+            appendLine("Project Type: " + config.type.displayName + " " + config.type.extension)
             appendLine(platformDetails)
             appendLine("Description & Requirements:")
             appendLine(config.prompt)
             appendLine()
             appendLine("Include:")
-            appendLine("1. All build configuration files (pom.xml or build.gradle.kts / settings.gradle.kts / gradle.properties).")
+            appendLine("1. All build configuration files (pom.xml or build.gradle.kts, settings.gradle.kts, gradle.properties).")
             appendLine("2. All complete source code files with proper imports and error handling.")
             appendLine("3. Resource/config files (plugin.yml, fabric.mod.json, AndroidManifest.xml, etc. as needed).")
             appendLine("4. .github/workflows/build.yml configured with the correct Java version (Java 21 for Paper/Minecraft 1.20.5+/1.21+ or Java 17 for Android), building the artifact and uploading it via actions/upload-artifact@v4.")
@@ -109,12 +109,12 @@ class GeminiEngine {
 
         val nl = '\n'
         val fileSummary = existingFiles.joinToString("$nl$nl") { file ->
-            "--- FILE: ${file.path} ---$nl${file.content.take(4000)}"
+            "--- FILE: " + file.path + " ---" + nl + file.content.take(4000)
         }
 
         val userPrompt = buildString {
-            appendLine("Project Name: ${config.projectName}")
-            appendLine("Project Type: ${config.type.displayName}")
+            appendLine("Project Name: " + config.projectName)
+            appendLine("Project Type: " + config.type.displayName)
             appendLine()
             appendLine("ERROR LOG FROM GITHUB ACTIONS:")
             appendLine(errorLog.take(6000))
@@ -155,7 +155,7 @@ class GeminiEngine {
 
         for (model in modelsToTry) {
             try {
-                onLog("📡 मॉडल से कनेक्ट हो रहा है: $model")
+                onLog("मॉडल से कनेक्ट हो रहा है: $model")
                 val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
 
                 val payload = JSONObject().apply {
@@ -180,7 +180,7 @@ class GeminiEngine {
                 client.newCall(request).execute().use { response ->
                     val body = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
-                        throw Exception("HTTP ${response.code}:${body.take(300)}")
+                        throw Exception("HTTP " + response.code + ": " + body.take(300))
                     }
 
                     val json = JSONObject(body)
@@ -201,7 +201,7 @@ class GeminiEngine {
                 }
             } catch (e: Exception) {
                 lastError = e
-                onLog("⚠ $model फ़ेल हुआ (${e.message?.take(80)}) — अगला मॉडल ट्राई कर रहा है...")
+                onLog("$model फ़ेल हुआ — अगला मॉडल ट्राई कर रहा है...")
             }
         }
 
