@@ -10,6 +10,12 @@ import org.json.JSONObject
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 
+data class BuildArtifact(
+    val name: String,
+    val downloadUrl: String,
+    val sizeBytes: Long
+)
+
 class GitHubEngine {
 
     private val client = OkHttpClient.Builder()
@@ -83,7 +89,6 @@ class GitHubEngine {
     ): Unit = withContext(Dispatchers.IO) {
         val url = "$baseUrl/repos/$owner/$repoName/contents/$filePath"
 
-        // पहले चेक करो कि फ़ाइल पहले से मौजूद है या नहीं (SHA पाने के लिए)
         var existingSha: String? = null
         val getReq = Request.Builder()
             .url(url)
@@ -138,6 +143,38 @@ class GitHubEngine {
             if (!res.isSuccessful) return@withContext null
             val runs = JSONObject(res.body?.string().orEmpty()).optJSONArray("workflow_runs")
             if (runs != null && runs.length() > 0) runs.getJSONObject(0) else null
+        }
+    }
+
+    suspend fun getRunArtifacts(
+        token: String,
+        owner: String,
+        repoName: String,
+        runId: Long
+    ): List<BuildArtifact> = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url("$baseUrl/repos/$owner/$repoName/actions/runs/$runId/artifacts")
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/vnd.github+json")
+            .get()
+            .build()
+
+        client.newCall(request).execute().use { res ->
+            if (!res.isSuccessful) return@withContext emptyList()
+            val arr = JSONObject(res.body?.string().orEmpty()).optJSONArray("artifacts")
+                ?: return@withContext emptyList()
+            val list = mutableListOf<BuildArtifact>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                list.add(
+                    BuildArtifact(
+                        name = obj.optString("name", "build-output"),
+                        downloadUrl = obj.optString("archive_download_url", ""),
+                        sizeBytes = obj.optLong("size_in_bytes", 0L)
+                    )
+                )
+            }
+            list
         }
     }
 }
