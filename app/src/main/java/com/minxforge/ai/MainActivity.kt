@@ -1,5 +1,7 @@
 package com.minxforge.ai
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -163,6 +165,14 @@ private fun saveProjectHistory(context: Context, items: List<ProjectHistoryItem>
         .apply()
 }
 
+private fun buildOneCommand(repoUrl: String): String {
+    if (repoUrl.isBlank()) return ""
+    val rawBase = repoUrl
+        .trimEnd('/')
+        .replace("https://github.com/", "https://raw.githubusercontent.com/")
+    return "curl -sSL $rawBase/main/install.sh | bash"
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MinxForgeApp(
@@ -180,6 +190,7 @@ fun MinxForgeApp(
 
     var historyList by remember { mutableStateOf(loadProjectHistory(context)) }
     var selectedProjectForSheet by remember { mutableStateOf<ProjectHistoryItem?>(null) }
+    var lastLaunchedType by remember { mutableStateOf(ProjectType.MC_PLUGIN) }
 
     var settings by remember {
         mutableStateOf(
@@ -192,7 +203,6 @@ fun MinxForgeApp(
         )
     }
 
-    // Dynamically fetched models for the current API Key (Free or Pro)
     var availableModels by remember { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(settings.geminiApiKey) {
         if (settings.geminiApiKey.isNotBlank()) {
@@ -219,7 +229,6 @@ fun MinxForgeApp(
         )
     }
 
-    // Project Select & Done Dialog
     selectedProjectForSheet?.let { proj ->
         AlertDialog(
             onDismissRequest = { selectedProjectForSheet = null },
@@ -434,6 +443,7 @@ fun MinxForgeApp(
                             projectName = projectConfig.projectName.trim().ifEmpty { "minxforge-project" },
                             maxAutoFixRetries = settings.maxRetries
                         )
+                        lastLaunchedType = buildConfig.type
 
                         projectConfig = projectConfig.copy(
                             projectName = "",
@@ -477,13 +487,18 @@ fun MinxForgeApp(
 
                 2 -> LiveTab(
                     state = buildState,
-                    projectType = projectConfig.type,
+                    projectType = lastLaunchedType,
                     onOpenUrl = { url ->
                         try {
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                         } catch (_: Exception) {
                             Toast.makeText(context, "Unable to open link", Toast.LENGTH_SHORT).show()
                         }
+                    },
+                    onCopyCommand = { cmd ->
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("install_command", cmd))
+                        Toast.makeText(context, "Install command copied!", Toast.LENGTH_SHORT).show()
                     },
                     onReset = { autoBuildLoop.reset() }
                 )
@@ -635,7 +650,7 @@ fun BuildTab(
             OutlinedTextField(
                 value = config.projectName,
                 onValueChange = { onConfigChange(config.copy(projectName = it)) },
-                placeholder = { Text("e.g., MinxBoard or AuraX") },
+                placeholder = { Text("e.g., MinxPanel or MinxBoard") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -645,15 +660,16 @@ fun BuildTab(
             Text("Project Type", fontWeight = FontWeight.SemiBold, color = NeonCyan, fontSize = 13.sp)
             Spacer(Modifier.height(8.dp))
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 ProjectType.entries.forEach { type ->
                     ChoiceChipBox(
                         label = type.displayName,
                         selected = config.type == type,
-                        accent = VoltGreen,
-                        modifier = Modifier.weight(1f),
+                        accent = if (type == ProjectType.SCRIPT) WarningAmber else VoltGreen,
                         onClick = { onConfigChange(config.copy(type = type)) }
                     )
                 }
@@ -667,7 +683,6 @@ fun BuildTab(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Show built-in options (excluding carbon & argon for cleaner selection)
                 AiModelOption.entries
                     .filter { it != AiModelOption.CARBON && it != AiModelOption.ARGON }
                     .forEach { option ->
@@ -716,9 +731,13 @@ fun BuildTab(
 
         GlassCard {
             Text(
-                if (config.isUpdateMode) "What to Update? (Prompt)" else "Features & Commands (Prompt)",
+                when {
+                    config.isUpdateMode -> "What to Update? (Prompt)"
+                    config.type == ProjectType.SCRIPT -> "One-Command Script Requirements"
+                    else -> "Features & Commands (Prompt)"
+                },
                 fontWeight = FontWeight.SemiBold,
-                color = if (config.isUpdateMode) WarningAmber else NeonCyan,
+                color = if (config.isUpdateMode || config.type == ProjectType.SCRIPT) WarningAmber else NeonCyan,
                 fontSize = 13.sp
             )
             Spacer(Modifier.height(8.dp))
@@ -727,10 +746,14 @@ fun BuildTab(
                 onValueChange = { onConfigChange(config.copy(prompt = it)) },
                 placeholder = {
                     Text(
-                        if (config.isUpdateMode)
-                            "e.g., Add ping color in scoreboard and fix /mb reload permission..."
-                        else
-                            "e.g., Create a MinxBoard plugin with animated scoreboard, TAB list, and holograms..."
+                        when {
+                            config.isUpdateMode ->
+                                "e.g., Add ping color in scoreboard and fix /mb reload permission..."
+                            config.type == ProjectType.SCRIPT ->
+                                "e.g., Create a one-command web panel installer (install.sh) with Node.js, login dashboard, and auto-start..."
+                            else ->
+                                "e.g., Create a MinxBoard plugin with animated scoreboard, TAB list, and holograms..."
+                        }
                     )
                 },
                 minLines = 4,
@@ -747,7 +770,7 @@ fun BuildTab(
                 .height(54.dp),
             shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(
-                containerColor = if (config.isUpdateMode) WarningAmber else VoltGreen,
+                containerColor = if (config.isUpdateMode || config.type == ProjectType.SCRIPT) WarningAmber else VoltGreen,
                 contentColor = Color.Black
             )
         ) {
@@ -760,6 +783,7 @@ fun BuildTab(
                 text = when {
                     isBuilding -> "BUILDING..."
                     config.isUpdateMode -> "UPDATE EXISTING PROJECT"
+                    config.type == ProjectType.SCRIPT -> "GENERATE install.sh SCRIPT"
                     else -> "START AUTONOMOUS BUILD"
                 },
                 fontWeight = FontWeight.Bold,
@@ -775,6 +799,7 @@ fun LiveTab(
     state: BuildState,
     projectType: ProjectType,
     onOpenUrl: (String) -> Unit,
+    onCopyCommand: (String) -> Unit,
     onReset: () -> Unit
 ) {
     val animatedProgress by animateFloatAsState(
@@ -782,6 +807,8 @@ fun LiveTab(
         animationSpec = spring(stiffness = Spring.StiffnessLow),
         label = "progress_anim"
     )
+    val oneCommand = remember(state.repoUrl) { buildOneCommand(state.repoUrl) }
+    val hasInstallSh = state.files.any { it.path.equals("install.sh", ignoreCase = true) }
 
     Column(
         modifier = Modifier
@@ -838,6 +865,47 @@ fun LiveTab(
                     fontSize = 11.sp,
                     color = TextMuted
                 )
+            }
+        }
+
+        // One-Command Copy Box for install.sh scripts
+        if (state.status == BuildStatus.SUCCESS && oneCommand.isNotEmpty() && (projectType == ProjectType.SCRIPT || hasInstallSh)) {
+            GlassCard {
+                Text(
+                    text = "One-Command Installer (Linux Terminal)",
+                    fontWeight = FontWeight.Bold,
+                    color = WarningAmber,
+                    fontSize = 13.sp
+                )
+                Spacer(Modifier.height(6.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF070A10))
+                        .border(1.dp, WarningAmber.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = oneCommand,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = VoltGreen
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = { onCopyCommand(oneCommand) },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = WarningAmber,
+                        contentColor = Color.Black
+                    )
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Copy Command", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
 
