@@ -86,6 +86,59 @@ class GeminiEngine {
         return Pair(files, usedModel)
     }
 
+    suspend fun updateProjectFiles(
+        apiKey: String,
+        config: ProjectConfig,
+        existingFiles: List<GeneratedFile>,
+        onLog: (String) -> Unit
+    ): Pair<List<GeneratedFile>, String> {
+        val systemPrompt = buildString {
+            appendLine("You are MinxForge AI, a senior software engineer updating an existing project.")
+            appendLine("Read the existing project files carefully and apply ONLY the requested updates while keeping all other working features intact.")
+            appendLine("Return the FULL updated content for every file you modify or add.")
+            appendLine()
+            appendLine("STRICT OUTPUT FORMAT:")
+            appendLine("Return ONLY a valid JSON object matching this exact schema (no extra commentary):")
+            appendLine("{")
+            appendLine("  ${q}files${q}: [")
+            appendLine("    {")
+            appendLine("      ${q}path${q}: ${q}relative/path/to/file${q},")
+            appendLine("      ${q}content${q}: ${q}complete updated file content${q}")
+            appendLine("    }")
+            appendLine("  ]")
+            appendLine("}")
+        }
+
+        val nl = '\n'
+        val fileSummary = existingFiles.joinToString("$nl$nl") { file ->
+            "--- FILE: " + file.path + " ---" + nl + file.content.take(4500)
+        }
+
+        val userPrompt = buildString {
+            appendLine("Project Name: " + config.projectName)
+            appendLine("Project Type: " + config.type.displayName)
+            appendLine()
+            appendLine("UPDATE REQUEST FROM USER:")
+            appendLine(config.prompt)
+            appendLine()
+            appendLine("EXISTING PROJECT FILES:")
+            appendLine(fileSummary)
+            appendLine()
+            appendLine("Return ONLY the modified or newly added files with complete, compilable code.")
+        }
+
+        val (rawResponse, usedModel) = callGeminiWithFallback(
+            apiKey = apiKey,
+            preferredModel = config.aiModel.id,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            onLog = onLog
+        )
+
+        val updatedFiles = parseFilesFromResponse(rawResponse)
+        return Pair(updatedFiles, usedModel)
+    }
+
     suspend fun fixBuildErrors(
         apiKey: String,
         config: ProjectConfig,
