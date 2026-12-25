@@ -1,6 +1,5 @@
 package com.minxforge.ai
 
-import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -11,224 +10,231 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
-data class WorkflowRunInfo(
-    val id: Long,
-    val status: String,       // queued, in_progress, completed
-    val conclusion: String?,  // success, failure, cancelled, etc.
-    val htmlUrl: String
+data class ProjectFile(
+    val path: String,
+    val content: String
 )
 
-class GitHubEngine {
+class GeminiEngine {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(45, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .writeTimeout(45, TimeUnit.SECONDS)
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
-    private val baseUrl = "https://api.github.com"
 
-    private fun authRequest(url: String, token: String): Request.Builder {
-        return Request.Builder()
+    private fun getModelQueue(selected: AiModelOption): List<String> {
+        return when (selected) {
+            AiModelOption.AUTO -> listOf("gemini-3.8-flash", "gemini-3.8-pro", "gemini-3.5-flash")
+            AiModelOption.HELIUM -> listOf("gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.8-pro")
+            AiModelOption.NEON -> listOf("gemini-3.8-pro", "gemini-3.8-flash", "gemini-3.5-flash")
+            AiModelOption.FLASH -> listOf("gemini-3.8-flash", "gemini-3.5-flash")
+            AiModelOption.PRO -> listOf("gemini-3.8-pro", "gemini-3.8-flash")
+        }
+    }
+
+    suspend fun generateProjectFiles(
+        apiKey: String,
+        config: ProjectConfig,
+        onLog: (String) -> Unit
+    ): Pair<List<ProjectFile>, String> = withContext(Dispatchers.IO) {
+        val prompt = buildGenerationPrompt(config)
+        val (responseText, modelUsed) = callWithFallback(
+            apiKey = apiKey,
+            selectedModel = config.aiModel,
+            prompt = prompt,
+            onLog = onLog
+        )
+        val files = parseFilesFromResponse(responseText)
+        Pair(files, modelUsed)
+    }
+
+    suspend fun fixBuildErrors(
+        apiKey: String,
+        config: ProjectConfig,
+        existingFiles: List<ProjectFile>,
+        errorLog: String,
+        onLog: (String) -> Unit
+    ): Pair<List<ProjectFile>, String> = withContext(Dispatchers.IO) {
+        val prompt = buildFixPrompt(config, existingFiles, errorLog)
+        val (responseText, modelUsed) = callWithFallback(
+            apiKey = apiKey,
+            selectedModel = config.aiModel,
+            prompt = prompt,
+            onLog = onLog
+        )
+        val fixedFiles = parseFilesFromResponse(responseText)
+        Pair(fixedFiles, modelUsed)
+    }
+
+    private fun callWithFallback(
+        apiKey: String,
+        selectedModel: AiModelOption,
+        prompt: String,
+        onLog: (String) -> Unit
+    ): Pair<String, String> {
+        val models = getModelQueue(selectedModel)
+        var lastError = ""
+
+        for (model in models) {
+            try {
+                onLog("मॉडल ट्राई कर रहा है: $model ...")
+                val result = callGeminiApi(apiKey, model, prompt)
+                return Pair(result, model)
+            } catch (e: Exception) {
+                lastError = e.message ?: "Unknown error"
+                onLog("⚠ $model व्यस्त या लिमिट में है, अगले मॉडल पर स्विच कर रहा है...")
+            }
+        }
+
+        throw Exception("सभी Gemini मॉडल फ़ेल हो गए। आखिरी एरर: $lastError")
+    }
+
+    private fun callGeminiApi(apiKey: String, model: String, prompt: String): String {
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
+
+        val partsArray = JSONArray().put(JSONObject().put("text", prompt))
+        val contentsArray = JSONArray().put(JSONObject().put("parts", partsArray))
+        val generationConfig = JSONObject()
+            .put("temperature", 0.2)
+            .put("maxOutputTokens", 8192)
+
+        val requestJson = JSONObject()
+            .put("contents", contentsArray)
+            .put("generationConfig", generationConfig)
+
+        val body = requestJson.toString().toRequestBody(jsonMediaType)
+        val request = Request.Builder()
             .url(url)
-            .header("Authorization", "Bearer $token")
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-    }
+            .post(body)
+            .build()
 
-    /**
-     * Fetches the authenticated user's GitHub username.
-     */
-    suspend fun getUsername(token: String): String = withContext(Dispatchers.IO) {
-        val request = authRequest("$baseUrl/user", token).get().build()
         client.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
+            val responseBody = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw Exception("GitHub लॉगिन फ़ेल (HTTP ${response.code}): अपना टोकन चेक करो।")
+                throw Exception("HTTP ${response.code} ($model):$responseBody")
             }
-            JSONObject(body).getString("login")
+
+            val json = JSONObject(responseBody)
+            val candidates = json.optJSONArray("candidates")
+                ?: throw Exception("Gemini से कोई उत्तर नहीं मिला।")
+            val content = candidates.getJSONObject(0).getJSONObject("content")
+            val parts = content.getJSONArray("parts")
+            return parts.getJSONObject(0).getString("text")
         }
     }
 
-    /**
-     * Creates a new repository (or uses it if it already exists).
-     * Returns Pair(repoName, repoHtmlUrl)
-     */
-    suspend fun createOrGetRepo(
-        token: String,
-        owner: String,
-        rawRepoName: String
-    ): Pair<String, String> = withContext(Dispatchers.IO) {
-        val safeName = rawRepoName.trim()
-            .replace(Regex("[^a-zA-Z0-9._-]"), "-")
-            .trim('-')
-            .ifEmpty { "minxforge-project" }
+    private fun buildGenerationPrompt(config: ProjectConfig): String {
+        val targetDetails = when (config.type) {
+            ProjectType.ANDROID_APP -> """
+                Project Type: Android App (Kotlin + Jetpack Compose + Material 3)
+                Must include:
+                - .github/workflows/build.yml (builds debug APK with Gradle 8.10.2 & JDK 17 and uploads artifact)
+                - settings.gradle.kts, build.gradle.kts, gradle.properties (android.useAndroidX=true)
+                - app/build.gradle.kts
+                - app/src/main/AndroidManifest.xml
+                - app/src/main/java/com/minxforge/generated/MainActivity.kt (complete working UI)
+            """.trimIndent()
 
-        // Check if repo already exists
-        val checkReq = authRequest("$baseUrl/repos/$owner/$safeName", token).get().build()
-        client.newCall(checkReq).execute().use { checkResp ->
-            if (checkResp.isSuccessful) {
-                val json = JSONObject(checkResp.body?.string().orEmpty())
-                return@withContext Pair(safeName, json.getString("html_url"))
+            ProjectType.MC_PLUGIN -> """
+                Project Type: Minecraft Plugin
+                Platform: ${config.pluginPlatform.displayName}
+                Target Version: ${config.pluginVersion}
+                Must include:
+                - .github/workflows/build.yml (builds plugin jar with Gradle/Maven & JDK 21 and uploads artifact)
+                - build.gradle or pom.xml
+                - src/main/resources/plugin.yml
+                - src/main/resources/config.yml
+                - Complete Java source files under src/main/java/
+            """.trimIndent()
+
+            ProjectType.MC_MOD -> """
+                Project Type: Minecraft Mod
+                Mod Loader: ${config.modLoader.displayName}
+                Target Version: ${config.modVersion}
+                Must include:
+                - .github/workflows/build.yml (builds mod jar with Gradle & JDK 21 and uploads artifact)
+                - build.gradle, settings.gradle, gradle.properties
+                - fabric.mod.json / mods.toml
+                - Complete Java source files
+            """.trimIndent()
+        }
+
+        return """
+            You are an expert autonomous software engineer. Generate a COMPLETE, ready-to-compile project.
+            Project Name: ${config.projectName}$targetDetails
+
+            User Requirements:
+            ${config.prompt}
+
+            IMPORTANT OUTPUT FORMAT:
+            Return ONLY a valid JSON object (no markdown outside JSON, no explanations) in this exact format:
+            {
+              "files": [
+                { "path": "exact/file/path.ext", "content": "full file content" }
+              ]
             }
-        }
-
-        // Create new repo with auto_init = true so main branch exists
-        val payload = JSONObject().apply {
-            put("name", safeName)
-            put("description", "Auto-generated by MinxForge AI")
-            put("private", false)
-            put("auto_init", true)
-        }
-
-        val createReq = authRequest("$baseUrl/user/repos", token)
-            .post(payload.toString().toRequestBody(jsonMediaType))
-            .build()
-
-        client.newCall(createReq).execute().use { response ->
-            val body = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                throw Exception("Repo नहीं बन सका (HTTP ${response.code}): ${body.take(200)}")
-            }
-            val json = JSONObject(body)
-            Pair(json.getString("name"), json.getString("html_url"))
-        }
+        """.trimIndent()
     }
 
-    /**
-     * Uploads or updates a single file in the repository.
-     */
-    suspend fun uploadOrUpdateFile(
-        token: String,
-        owner: String,
-        repo: String,
-        path: String,
-        content: String,
-        commitMessage: String
-    ): Unit = withContext(Dispatchers.IO) {
-        val cleanPath = path.trimStart('/')
+    private fun buildFixPrompt(
+        config: ProjectConfig,
+        existingFiles: List<ProjectFile>,
+        errorLog: String
+    ): String {
+        val fileSummary = existingFiles.joinToString("\n\n") { file ->
+            "=== FILE: ${file.path} ===\n${file.content}"
+        }.take(24000)
 
-        // Fetch existing file SHA if it exists (required for updates)
-        var existingSha: String? = null
-        val getReq = authRequest("$baseUrl/repos/$owner/$repo/contents/$cleanPath", token).get().build()
-        client.newCall(getReq).execute().use { resp ->
-            if (resp.isSuccessful) {
-                val json = JSONObject(resp.body?.string().orEmpty())
-                existingSha = json.optString("sha", null)
+        return """
+            A GitHub Actions build FAILED for project "${config.projectName}" (${config.type.displayName}).
+            Analyze the exact error log and fix the broken file(s).
+
+            ERROR LOG:
+            ${errorLog.take(6000)}
+
+            EXISTING FILES:
+            $fileSummary
+
+            IMPORTANT OUTPUT FORMAT:
+            Return ONLY a valid JSON object with the FIXED (or newly needed) files:
+            {
+              "files": [
+                { "path": "exact/file/path.ext", "content": "complete fixed file content" }
+              ]
             }
-        }
-
-        val encodedContent = Base64.encodeToString(content.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-
-        val payload = JSONObject().apply {
-            put("message", commitMessage)
-            put("content", encodedContent)
-            if (!existingSha.isNullOrEmpty()) {
-                put("sha", existingSha)
-            }
-        }
-
-        val putReq = authRequest("$baseUrl/repos/$owner/$repo/contents/$cleanPath", token)
-            .put(payload.toString().toRequestBody(jsonMediaType))
-            .build()
-
-        client.newCall(putReq).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                val errBody = resp.body?.string().orEmpty()
-                throw Exception("फ़ाइल अपलोड फ़ेल ($cleanPath) HTTP ${resp.code}: ${errBody.take(150)}")
-            }
-        }
+        """.trimIndent()
     }
 
-    /**
-     * Fetches the latest GitHub Actions workflow run for the repo.
-     */
-    suspend fun getLatestWorkflowRun(
-        token: String,
-        owner: String,
-        repo: String
-    ): WorkflowRunInfo? = withContext(Dispatchers.IO) {
-        val req = authRequest("$baseUrl/repos/$owner/$repo/actions/runs?per_page=1", token).get().build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return@withContext null
-            val json = JSONObject(resp.body?.string().orEmpty())
-            val runs = json.optJSONArray("workflow_runs") ?: return@withContext null
-            if (runs.length() == 0) return@withContext null
+    private fun parseFilesFromResponse(rawText: String): List<ProjectFile> {
+        val cleaned = rawText
+            .trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
 
-            val run = runs.getJSONObject(0)
-            WorkflowRunInfo(
-                id = run.getLong("id"),
-                status = run.getString("status"),
-                conclusion = if (run.isNull("conclusion")) null else run.getString("conclusion"),
-                htmlUrl = run.getString("html_url")
-            )
-        }
-    }
-
-    /**
-     * Fetches error logs from the failed job of a workflow run.
-     */
-    suspend fun getFailedRunLogs(
-        token: String,
-        owner: String,
-        repo: String,
-        runId: Long
-    ): String = withContext(Dispatchers.IO) {
-        val jobsReq = authRequest("$baseUrl/repos/$owner/$repo/actions/runs/$runId/jobs", token).get().build()
-        val failedJobId: Long? = client.newCall(jobsReq).execute().use { resp ->
-            if (!resp.isSuccessful) return@use null
-            val json = JSONObject(resp.body?.string().orEmpty())
-            val jobs = json.optJSONArray("jobs") ?: JSONArray()
-            var targetId: Long? = null
-            for (i in 0 until jobs.length()) {
-                val job = jobs.getJSONObject(i)
-                if (job.optString("conclusion") == "failure") {
-                    targetId = job.getLong("id")
-                    break
-                }
-            }
-            if (targetId == null && jobs.length() > 0) {
-                targetId = jobs.getJSONObject(0).getLong("id")
-            }
-            targetId
+        val startIdx = cleaned.indexOf('{')
+        val endIdx = cleaned.lastIndexOf('}')
+        if (startIdx == -1 || endIdx == -1 || endIdx <= startIdx) {
+            throw Exception("Gemini के उत्तर से JSON पार्स नहीं हो पाया।")
         }
 
-        if (failedJobId == null) {
-            return@withContext "GitHub Actions job failed, but no job ID was found."
-        }
+        val jsonText = cleaned.substring(startIdx, endIdx + 1)
+        val json = JSONObject(jsonText)
+        val filesArray = json.getJSONArray("files")
 
-        val logsReq = authRequest("$baseUrl/repos/$owner/$repo/actions/jobs/$failedJobId/logs", token).get().build()
-        client.newCall(logsReq).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                return@withContext "लॉग नहीं मिल सका (HTTP ${resp.code})."
-            }
-            val fullLog = resp.body?.string().orEmpty()
-            // Return the last 5500 characters where compiler errors usually appear
-            if (fullLog.length > 5500) {
-                fullLog.takeLast(5500)
-            } else {
-                fullLog
+        val result = mutableListOf<ProjectFile>()
+        for (i in 0 until filesArray.length()) {
+            val obj = filesArray.getJSONObject(i)
+            val path = obj.getString("path").trim()
+            val content = obj.getString("content")
+            if (path.isNotEmpty()) {
+                result.add(ProjectFile(path = path, content = content))
             }
         }
-    }
-
-    /**
-     * Fetches the first available artifact download URL (APK or JAR) from a successful workflow run.
-     */
-    suspend fun getArtifactUrl(
-        token: String,
-        owner: String,
-        repo: String,
-        runId: Long
-    ): String? = withContext(Dispatchers.IO) {
-        val req = authRequest("$baseUrl/repos/$owner/$repo/actions/runs/$runId/artifacts", token).get().build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return@withContext null
-            val json = JSONObject(resp.body?.string().orEmpty())
-            val artifacts = json.optJSONArray("artifacts") ?: return@withContext null
-            if (artifacts.length() == 0) return@withContext null
-            artifacts.getJSONObject(0).getString("archive_download_url")
-        }
+        return result
     }
 }
