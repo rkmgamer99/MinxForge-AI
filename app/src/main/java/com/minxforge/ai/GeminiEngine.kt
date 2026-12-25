@@ -26,6 +26,8 @@ class GeminiEngine {
         "gemini-2.0-flash"
     )
 
+    private val q = '"'
+
     suspend fun generateProjectFiles(
         apiKey: String,
         config: ProjectConfig,
@@ -39,10 +41,10 @@ class GeminiEngine {
             appendLine("STRICT OUTPUT FORMAT:")
             appendLine("Return ONLY a valid JSON object matching this exact schema (no extra commentary):")
             appendLine("{")
-            appendLine("  \"files\": [")
+            appendLine("  ${q}files${q}: [")
             appendLine("    {")
-            appendLine("      \"path\": \"relative/path/to/file\",")
-            appendLine("      \"content\": \"full complete file content\"")
+            appendLine("      ${q}path${q}: ${q}relative/path/to/file${q},")
+            appendLine("      ${q}content${q}: ${q}full complete file content${q}")
             appendLine("    }")
             appendLine("  ]")
             appendLine("}")
@@ -96,17 +98,18 @@ class GeminiEngine {
             appendLine("STRICT OUTPUT FORMAT:")
             appendLine("Return ONLY a valid JSON object matching this exact schema (no extra commentary):")
             appendLine("{")
-            appendLine("  \"files\": [")
+            appendLine("  ${q}files${q}: [")
             appendLine("    {")
-            appendLine("      \"path\": \"relative/path/to/file\",")
-            appendLine("      \"content\": \"complete fixed file content\"")
+            appendLine("      ${q}path${q}: ${q}relative/path/to/file${q},")
+            appendLine("      ${q}content${q}: ${q}complete fixed file content${q}")
             appendLine("    }")
             appendLine("  ]")
             appendLine("}")
         }
 
-        val fileSummary = existingFiles.joinToString("\n\n") { file ->
-            "--- FILE: ${file.path} ---\n${file.content.take(4000)}"
+        val nl = '\n'
+        val fileSummary = existingFiles.joinToString("$nl$nl") { file ->
+            "--- FILE: ${file.path} ---$nl${file.content.take(4000)}"
         }
 
         val userPrompt = buildString {
