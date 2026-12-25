@@ -1,6 +1,7 @@
 package com.minxforge.ai
 
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -8,6 +9,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
@@ -33,7 +35,9 @@ enum class AuthMode { SIGN_IN, SIGN_UP, FORGOT_PASSWORD }
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit
+    onAuthSuccess: () -> Unit,
+    onGoogleSignInClick: () -> Unit = {},
+    onDiscordSignInClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val auth = remember { FirebaseAuth.getInstance() }
@@ -50,14 +54,14 @@ fun AuthScreen(
     var successMessage by remember { mutableStateOf<String?>(null) }
 
     val bgBrush = Brush.verticalGradient(
-        colors = listOf(Color(0xFF0B0E14), Color(0xFF141A26), Color(0xFF0B0E14))
+        colors = listOf(Color(0xFF070A10), Color(0xFF111827), Color(0xFF070A10))
     )
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(bgBrush)
-            .padding(20.dp),
+            .padding(horizontal = 20.dp, vertical = 24.dp),
         contentAlignment = Alignment.Center
     ) {
         Card(
@@ -65,16 +69,18 @@ fun AuthScreen(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState()),
             shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2232).copy(alpha = 0.95f))
+            border = BorderStroke(1.dp, Color(0xFF1F2937)),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF111827).copy(alpha = 0.96f))
         ) {
             Column(
                 modifier = Modifier.padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                // Brand Title
                 Text(
                     text = "MinxForge AI",
-                    fontSize = 28.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.ExtraBold,
                     color = Color(0xFF5CE1E6)
                 )
                 Spacer(modifier = Modifier.height(6.dp))
@@ -82,14 +88,15 @@ fun AuthScreen(
                     text = when (mode) {
                         AuthMode.SIGN_IN -> "Welcome back! Sign in to continue"
                         AuthMode.SIGN_UP -> "Create your developer account"
-                        AuthMode.FORGOT_PASSWORD -> "Reset password via Gmail link"
+                        AuthMode.FORGOT_PASSWORD -> "Reset your password via Gmail"
                     },
                     fontSize = 14.sp,
-                    color = Color(0xFF9AA5B8)
+                    color = Color(0xFF94A3B8)
                 )
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(22.dp))
 
+                // Sign Up Extra Fields
                 if (mode == AuthMode.SIGN_UP) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -99,7 +106,11 @@ fun AuthScreen(
                             value = firstName,
                             onValueChange = { firstName = it },
                             label = { Text("First Name") },
+                            leadingIcon = {
+                                Icon(Icons.Default.Person, contentDescription = null, tint = Color(0xFF5CE1E6))
+                            },
                             singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.weight(1f),
                             colors = authTextFieldColors()
                         )
@@ -108,6 +119,7 @@ fun AuthScreen(
                             onValueChange = { lastName = it },
                             label = { Text("Last Name") },
                             singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.weight(1f),
                             colors = authTextFieldColors()
                         )
@@ -118,15 +130,17 @@ fun AuthScreen(
                         onValueChange = { username = it },
                         label = { Text("Username") },
                         leadingIcon = {
-                            Icon(Icons.Default.Person, contentDescription = null, tint = Color(0xFF5CE1E6))
+                            Icon(Icons.Default.AlternateEmail, contentDescription = null, tint = Color(0xFF5CE1E6))
                         },
                         singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                         colors = authTextFieldColors()
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                 }
 
+                // Email Field
                 OutlinedTextField(
                     value = email,
                     onValueChange = { email = it },
@@ -136,10 +150,12 @@ fun AuthScreen(
                     },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                     colors = authTextFieldColors()
                 )
 
+                // Password Field
                 if (mode != AuthMode.FORGOT_PASSWORD) {
                     Spacer(modifier = Modifier.height(12.dp))
                     OutlinedTextField(
@@ -154,18 +170,20 @@ fun AuthScreen(
                                 Icon(
                                     imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
                                     contentDescription = "Toggle password",
-                                    tint = Color(0xFF9AA5B8)
+                                    tint = Color(0xFF94A3B8)
                                 )
                             }
                         },
                         visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                         colors = authTextFieldColors()
                     )
                 }
 
+                // Forgot Password link
                 if (mode == AuthMode.SIGN_IN) {
                     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                         TextButton(onClick = {
@@ -177,16 +195,28 @@ fun AuthScreen(
                         }
                     }
                 } else {
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(16.dp))
                 }
 
+                // Error / Success Messages
                 errorMessage?.let {
-                    Text(it, color = Color(0xFFFF6B6B), fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
+                    Text(
+                        text = it,
+                        color = Color(0xFFFF6B6B),
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(bottom = 10.dp)
+                    )
                 }
                 successMessage?.let {
-                    Text(it, color = Color(0xFF4ADE80), fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
+                    Text(
+                        text = it,
+                        color = Color(0xFF4ADE80),
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(bottom = 10.dp)
+                    )
                 }
 
+                // Main Action Button
                 Button(
                     onClick = {
                         errorMessage = null
@@ -264,17 +294,17 @@ fun AuthScreen(
                     enabled = !isLoading,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp),
+                        .height(52.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color(0xFF5CE1E6),
-                        contentColor = Color(0xFF0B0E14)
+                        contentColor = Color(0xFF070A10)
                     )
                 ) {
                     if (isLoading) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(22.dp),
-                            color = Color(0xFF0B0E14),
+                            color = Color(0xFF070A10),
                             strokeWidth = 2.dp
                         )
                     } else {
@@ -290,8 +320,56 @@ fun AuthScreen(
                     }
                 }
 
+                // Social Sign-In Buttons
+                if (mode != AuthMode.FORGOT_PASSWORD) {
+                    Spacer(modifier = Modifier.height(18.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0xFF1F2937))
+                        Text(
+                            text = "  OR  ",
+                            color = Color(0xFF64748B),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0xFF1F2937))
+                    }
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onGoogleSignInClick,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, Color(0xFF334155)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                        ) {
+                            Text("Google", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onDiscordSignInClick,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, Color(0xFF5865F2).copy(alpha = 0.7f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF8C9EFF))
+                        ) {
+                            Text("Discord", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        }
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(16.dp))
 
+                // Mode Switch Footer
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = when (mode) {
@@ -299,7 +377,7 @@ fun AuthScreen(
                             AuthMode.SIGN_UP -> "Already have an account?"
                             AuthMode.FORGOT_PASSWORD -> "Remembered your password?"
                         },
-                        color = Color(0xFF9AA5B8),
+                        color = Color(0xFF94A3B8),
                         fontSize = 13.sp
                     )
                     TextButton(onClick = {
@@ -325,7 +403,7 @@ private fun authTextFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedBorderColor = Color(0xFF5CE1E6),
     unfocusedBorderColor = Color(0xFF334155),
     focusedLabelColor = Color(0xFF5CE1E6),
-    unfocusedLabelColor = Color(0xFF9AA5B8),
+    unfocusedLabelColor = Color(0xFF94A3B8),
     focusedTextColor = Color.White,
     unfocusedTextColor = Color.White,
     cursorColor = Color(0xFF5CE1E6)
