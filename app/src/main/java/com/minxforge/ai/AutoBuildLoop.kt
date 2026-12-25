@@ -1,9 +1,11 @@
 package com.minxforge.ai
 
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -46,7 +48,8 @@ class AutoBuildLoop(
     }
 
     /**
-     * Runs the complete autonomous build + auto-fix loop.
+     * Runs the complete autonomous build + unlimited fast auto-fix loop
+     * until GitHub Actions returns a GREEN CHECK (success).
      */
     suspend fun startAutonomousBuild(
         settings: AppSettings,
@@ -61,13 +64,12 @@ class AutoBuildLoop(
             return
         }
 
-        val maxRetries = config.maxAutoFixRetries.coerceIn(1, 10)
         _state.value = BuildState(
             status = BuildStatus.PLANNING,
             progress = 0.05f,
             currentStep = "GitHub से कनेक्ट हो रहा है...",
             attempt = 0,
-            maxAttempts = maxRetries
+            maxAttempts = Int.MAX_VALUE
         )
 
         try {
@@ -91,7 +93,7 @@ class AutoBuildLoop(
                 throw Exception("Gemini ने कोई भी फ़ाइल जनरेट नहीं की।")
             }
 
-            // Pick a main file for Live Preview (Android App)
+            // Pick a main file for Live Preview
             val previewFile = initialFiles.firstOrNull {
                 it.path.contains("MainActivity", ignoreCase = true) ||
                     it.path.endsWith(".kt") ||
@@ -125,24 +127,27 @@ class AutoBuildLoop(
                     commitMessage = "MinxForge AI: Add ${file.path}"
                 )
                 addLog("⬆ अपलोड हुआ: ${file.path}", LogLevel.INFO)
-                delay(250) // Gentle pacing for GitHub API
+                delay(150) // Fast pacing for GitHub API
             }
 
-            // Step 5: Autonomous Build & Auto-Fix Loop
+            // Step 5: Unlimited Autonomous Build & Fast Auto-Fix Loop
             var previousRunId = 0L
-            for (attempt in 1..maxRetries) {
+            var attempt = 1
+
+            while (currentCoroutineContext().isActive) {
                 _state.value = _state.value.copy(attempt = attempt)
                 updateStatus(
                     BuildStatus.BUILDING,
-                    "GitHub Actions बिल्ड चल रहा है (कोशिश $attempt/$maxRetries)...",
+                    "GitHub Actions बिल्ड चल रहा है (कोशिश #$attempt)...",
                     0.65f
                 )
-                addLog("⚙ बिल्ड शुरू होने का इंतज़ार (Attempt $attempt/$maxRetries)...", LogLevel.INFO)
+                addLog("⚙ बिल्ड शुरू होने का इंतज़ार (Attempt #$attempt)...", LogLevel.INFO)
 
-                // Wait for the new workflow run to appear
+                // Wait for the new workflow run to appear (fast 3s polling)
                 var runInfo: WorkflowRunInfo? = null
-                for (waitTry in 1..15) {
-                    delay(4000)
+                for (waitTry in 1..20) {
+                    if (!currentCoroutineContext().isActive) return
+                    delay(3000)
                     val latest = github.getLatestWorkflowRun(ghToken, owner, repoName)
                     if (latest != null && latest.id != previousRunId) {
                         runInfo = latest
@@ -151,7 +156,8 @@ class AutoBuildLoop(
                 }
 
                 if (runInfo == null) {
-                    addLog("⚠ नया Workflow Run नहीं मिला। दोबारा चेक कर रहा है...", LogLevel.WARNING)
+                    addLog("⚠ नया Workflow Run अभी नहीं मिला। दोबारा चेक कर रहा है...", LogLevel.WARNING)
+                    attempt++
                     continue
                 }
 
@@ -159,42 +165,37 @@ class AutoBuildLoop(
                 _state.value = _state.value.copy(runId = runInfo.id)
                 addLog("▶ Actions Run #${runInfo.id} मिला (${runInfo.status})", LogLevel.INFO)
 
-                // Poll until build completes
+                // Poll until build completes (fast 3s polling)
                 var completedRun: WorkflowRunInfo = runInfo
-                for (poll in 1..40) {
-                    if (completedRun.status == "completed") break
-                    delay(5000)
+                while (currentCoroutineContext().isActive && completedRun.status != "completed") {
+                    delay(3000)
                     val updated = github.getLatestWorkflowRun(ghToken, owner, repoName)
                     if (updated != null && updated.id == runInfo.id) {
                         completedRun = updated
                         updateStatus(
                             BuildStatus.BUILDING,
-                            "बिल्ड स्टेटस: ${completedRun.status} (कोशिश $attempt/$maxRetries)",
+                            "बिल्ड स्टेटस: ${completedRun.status} (कोशिश #$attempt)",
                             0.75f
                         )
                     }
                 }
+
+                if (!currentCoroutineContext().isActive) return
 
                 // Check result!
                 if (completedRun.conclusion == "success") {
                     val artifactUrl = github.getArtifactUrl(ghToken, owner, repoName, completedRun.id).orEmpty()
                     _state.value = _state.value.copy(artifactUrl = artifactUrl)
                     updateStatus(BuildStatus.SUCCESS, "बिल्ड सफल! डाउनलोड के लिए तैयार 🎉", 1f)
-                    addLog("🎉 GREEN CHECK! बिल्ड 100% सफल हो गया!", LogLevel.SUCCESS)
+                    addLog("🎉 GREEN CHECK! #$attempt कोशिश में बिल्ड 100% सफल हो गया!", LogLevel.SUCCESS)
                     if (artifactUrl.isNotEmpty()) {
                         addLog("⬇ Artifact तैयार है: डाउनलोड बटन दबाओ।", LogLevel.SUCCESS)
                     }
                     return
                 }
 
-                // Build FAILED -> Auto-Fix!
-                addLog("❌ बिल्ड फ़ेल (${completedRun.conclusion ?: "unknown"})! ऑटो-फिक्स शुरू...", LogLevel.ERROR)
-
-                if (attempt >= maxRetries) {
-                    updateStatus(BuildStatus.FAILED, "अधिकतम रीट्राई ($maxRetries) पूरे हो गए।", 1f)
-                    addLog("❌ Auto-Fix लिमिट पूरी हुई। कृपया GitHub Actions लॉग देखें।", LogLevel.ERROR)
-                    return
-                }
+                // Build FAILED -> Fast Auto-Fix!
+                addLog("❌ बिल्ड #$attempt फ़ेल (${completedRun.conclusion ?: "unknown"})! तुरंत ऑटो-फिक्स शुरू...", LogLevel.ERROR)
 
                 updateStatus(
                     BuildStatus.FIXING_ERROR,
@@ -215,7 +216,9 @@ class AutoBuildLoop(
                 _state.value = _state.value.copy(activeModelUsed = fixModel)
 
                 if (fixedFiles.isEmpty()) {
-                    addLog("⚠ Gemini ने कोई फिक्स फ़ाइल नहीं लौटाई। दोबारा कोशिश होगी...", LogLevel.WARNING)
+                    addLog("⚠ Gemini ने कोई फिक्स फ़ाइल नहीं लौटाई। 1 सेकंड बाद दोबारा कोशिश...", LogLevel.WARNING)
+                    delay(1000)
+                    attempt++
                     continue
                 }
 
@@ -237,7 +240,7 @@ class AutoBuildLoop(
                         commitMessage = "MinxForge AI Auto-Fix #$attempt: ${fixed.path}"
                     )
                     addLog("🛠 फ़िक्स अपलोड: ${fixed.path}", LogLevel.FIX)
-                    delay(300)
+                    delay(150)
                 }
 
                 // Update state with latest files & preview
@@ -252,6 +255,7 @@ class AutoBuildLoop(
                     livePreviewCode = updatedPreview.content
                 )
                 addLog("🔁 दोबारा GitHub Actions बिल्ड ट्रिगर कर दिया गया है...", LogLevel.INFO)
+                attempt++
             }
 
         } catch (e: Exception) {
