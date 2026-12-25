@@ -66,10 +66,19 @@ class GeminiEngine {
         config: ProjectConfig,
         onLog: (String) -> Unit
     ): Pair<List<GeneratedFile>, String> {
+        val isScriptMode = config.type == ProjectType.SCRIPT
+
         val systemPrompt = buildString {
             appendLine("You are MinxForge AI, a senior software architect and autonomous build engineer.")
             appendLine("Plan the architecture carefully before writing code.")
-            appendLine("Generate a complete, compilable, production-ready project with NO placeholders, NO TODOs, and a working .github/workflows/build.yml that builds and uploads the final artifact (${config.type.extension}) using actions/upload-artifact@v4.")
+            if (isScriptMode) {
+                appendLine("Generate a complete, production-ready, self-contained ONE-COMMAND Linux installer script named 'install.sh'.")
+                appendLine("The script must start with '#!/usr/bin/env bash' and 'set -e', include colored status logs, dependency checks/installation, folder creation, complete backend/frontend/config code written via heredocs, proper permissions (chmod +x), and auto-start or systemd setup where appropriate.")
+                appendLine("Also generate a clean 'README.md' with the single curl install command and a lightweight '.github/workflows/build.yml' that runs 'bash -n install.sh' to verify bash syntax.")
+                appendLine("NO placeholders, NO TODOs.")
+            } else {
+                appendLine("Generate a complete, compilable, production-ready project with NO placeholders, NO TODOs, and a working .github/workflows/build.yml that builds and uploads the final artifact (${config.type.extension}) using actions/upload-artifact@v4.")
+            }
             appendLine()
             appendLine("STRICT OUTPUT FORMAT:")
             appendLine("Return ONLY a valid JSON object matching this exact schema (no extra commentary):")
@@ -87,6 +96,7 @@ class GeminiEngine {
             ProjectType.MC_PLUGIN -> "Platform: " + config.pluginPlatform.displayName + " Version: " + config.pluginVersion
             ProjectType.MC_MOD -> "Mod Loader: " + config.modLoader.displayName + " Version: " + config.modVersion
             ProjectType.ANDROID_APP -> "Platform: Android Jetpack Compose Material 3"
+            ProjectType.SCRIPT -> "Platform: Linux Bash One-Command Installer (install.sh)"
         }
 
         val userPrompt = buildString {
@@ -96,11 +106,18 @@ class GeminiEngine {
             appendLine("Description & Requirements:")
             appendLine(config.prompt)
             appendLine()
-            appendLine("Include:")
-            appendLine("1. All build configuration files (pom.xml or build.gradle.kts, settings.gradle.kts, gradle.properties).")
-            appendLine("2. All complete source code files with proper imports and error handling.")
-            appendLine("3. Resource/config files (plugin.yml, fabric.mod.json, AndroidManifest.xml, etc. as needed).")
-            appendLine("4. .github/workflows/build.yml configured with the correct Java version (Java 21 for Paper/Minecraft 1.20.5+/1.21+ or Java 17 for Android), building the artifact and uploading it via actions/upload-artifact@v4.")
+            if (isScriptMode) {
+                appendLine("Include:")
+                appendLine("1. install.sh (complete, runnable, professional bash installer that sets up the entire panel/tool/server from a single command).")
+                appendLine("2. README.md (usage instructions and requirements).")
+                appendLine("3. .github/workflows/build.yml (lightweight workflow running 'bash -n install.sh' syntax check on push/workflow_dispatch).")
+            } else {
+                appendLine("Include:")
+                appendLine("1. All build configuration files (pom.xml or build.gradle.kts, settings.gradle.kts, gradle.properties).")
+                appendLine("2. All complete source code files with proper imports and error handling.")
+                appendLine("3. Resource/config files (plugin.yml, fabric.mod.json, AndroidManifest.xml, etc. as needed).")
+                appendLine("4. .github/workflows/build.yml configured with the correct Java version (Java 21 for Paper/Minecraft 1.20.5+/1.21+ or Java 17 for Android), building the artifact and uploading it via actions/upload-artifact@v4.")
+            }
         }
 
         val (rawResponse, usedModel) = callGeminiWithFallback(
@@ -178,7 +195,11 @@ class GeminiEngine {
         val systemPrompt = buildString {
             appendLine("You are MinxForge AI, an expert debugging and build-repair engineer.")
             appendLine("Analyze the GitHub Actions failure log and the existing project files.")
-            appendLine("Fix ALL compilation errors, missing imports, dependency/version mismatches, and workflow issues.")
+            if (config.type == ProjectType.SCRIPT) {
+                appendLine("Fix ALL bash syntax errors, quoting issues, missing packages, or workflow issues in install.sh.")
+            } else {
+                appendLine("Fix ALL compilation errors, missing imports, dependency/version mismatches, and workflow issues.")
+            }
             appendLine("Always return the FULL updated content for every file you modify or add.")
             appendLine()
             appendLine("STRICT OUTPUT FORMAT:")
@@ -208,7 +229,7 @@ class GeminiEngine {
             appendLine("CURRENT PROJECT FILES:")
             appendLine(fileSummary)
             appendLine()
-            appendLine("Return only the complete fixed/new files needed to make GitHub Actions pass with a green check and upload the artifact.")
+            appendLine("Return only the complete fixed/new files needed to make GitHub Actions pass with a green check.")
         }
 
         val (rawResponse, usedModel) = callGeminiWithFallback(
