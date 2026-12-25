@@ -150,6 +150,7 @@ fun MinxForgeApp(autoBuildLoop: AutoBuildLoop) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("minxforge_prefs", Context.MODE_PRIVATE) }
+    val geminiEngine = remember { GeminiEngine() }
 
     val buildState by autoBuildLoop.state.collectAsState()
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Build, 1 = Projects, 2 = Live, 3 = Settings
@@ -166,6 +167,16 @@ fun MinxForgeApp(autoBuildLoop: AutoBuildLoop) {
                 maxRetries = prefs.getInt("max_retries", 6)
             )
         )
+    }
+
+    // Dynamically fetched models for the current API Key (Free or Pro)
+    var availableModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(settings.geminiApiKey) {
+        if (settings.geminiApiKey.isNotBlank()) {
+            availableModels = geminiEngine.fetchAvailableModels(settings.geminiApiKey)
+        } else {
+            availableModels = emptyList()
+        }
     }
 
     var projectConfig by remember {
@@ -361,6 +372,7 @@ fun MinxForgeApp(autoBuildLoop: AutoBuildLoop) {
             when (tab) {
                 0 -> BuildTab(
                     config = projectConfig,
+                    availableModels = availableModels,
                     isBuilding = buildState.status in listOf(
                         BuildStatus.PLANNING,
                         BuildStatus.GENERATING_CODE,
@@ -552,6 +564,7 @@ fun ProjectsTab(
 @Composable
 fun BuildTab(
     config: ProjectConfig,
+    availableModels: List<String>,
     isBuilding: Boolean,
     onConfigChange: (ProjectConfig) -> Unit,
     onClearUpdateMode: () -> Unit,
@@ -629,17 +642,51 @@ fun BuildTab(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                AiModelOption.entries.forEach { option ->
-                    ChoiceChipBox(
-                        label = option.displayName,
-                        selected = config.aiModel == option,
-                        accent = NeonPurple,
-                        onClick = { onConfigChange(config.copy(aiModel = option)) }
-                    )
-                }
+                // Show built-in options (excluding carbon & argon for cleaner selection)
+                AiModelOption.entries
+                    .filter { it != AiModelOption.CARBON && it != AiModelOption.ARGON }
+                    .forEach { option ->
+                        ChoiceChipBox(
+                            label = option.displayName,
+                            selected = config.aiModel == option,
+                            accent = NeonPurple,
+                            onClick = { onConfigChange(config.copy(aiModel = option)) }
+                        )
+                    }
             }
             Spacer(Modifier.height(6.dp))
             Text(text = config.aiModel.description, fontSize = 11.sp, color = TextMuted)
+
+            if (availableModels.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Available on your API Key (${availableModels.size}):",
+                    fontSize = 11.sp,
+                    color = NeonCyan,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    availableModels.forEach { modelId ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(BgDark)
+                                .border(1.dp, CardBorder, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = modelId,
+                                fontSize = 10.sp,
+                                color = VoltGreen
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         GlassCard {
@@ -705,7 +752,6 @@ fun LiveTab(
     onOpenUrl: (String) -> Unit,
     onReset: () -> Unit
 ) {
-    var showPreviewCode by remember { mutableStateOf(false) }
     val animatedProgress by animateFloatAsState(
         targetValue = state.progress,
         animationSpec = spring(stiffness = Spring.StiffnessLow),
