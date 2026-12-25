@@ -13,17 +13,15 @@ import java.util.concurrent.TimeUnit
 class GeminiEngine {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(45, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
+        .connectTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(300, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private val fallbackModels = listOf(
-        "gemini-3.8-flash",
-        "gemini-3.8-pro",
-        "gemini-3.0-flash"
+        "gemini-3.8-flash"
     )
 
     private val q = '"'
@@ -145,7 +143,7 @@ class GeminiEngine {
         onLog: (String) -> Unit
     ): Pair<String, String> = withContext(Dispatchers.IO) {
         val modelsToTry = buildList {
-            if (preferredModel.isNotBlank() && preferredModel.startsWith("gemini-3")) {
+            if (preferredModel.isNotBlank() && preferredModel == "gemini-3.8-flash") {
                 add(preferredModel)
             }
             fallbackModels.forEach { if (!contains(it)) add(it) }
@@ -201,11 +199,11 @@ class GeminiEngine {
                 }
             } catch (e: Exception) {
                 lastError = e
-                onLog("$model फ़ेल हुआ — अगला मॉडल ट्राई कर रहा है...")
+                onLog("$model फ़ेल हुआ: " + (e.message ?: "अज्ञात एरर"))
             }
         }
 
-        throw lastError ?: Exception("सभी Gemini मॉडल फ़ेल हो गए।")
+        throw lastError ?: Exception("Gemini मॉडल से कनेक्शन फ़ेल हो गया।")
     }
 
     private fun parseFilesFromResponse(raw: String): List<GeneratedFile> {
