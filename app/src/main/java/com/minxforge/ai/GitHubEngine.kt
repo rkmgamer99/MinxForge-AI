@@ -27,7 +27,7 @@ class GitHubEngine {
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
-    private val baseUrl = "https://api.github.com"
+    private val baseUrl = "[https://api.github.com](https://api.github.com)"
 
     suspend fun getUsername(token: String): String = withContext(Dispatchers.IO) {
         val request = Request.Builder()
@@ -40,7 +40,7 @@ class GitHubEngine {
         client.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw Exception("GitHub लॉगिन फ़ेल: HTTP ${response.code} - $body")
+                throw Exception("GitHub login failed: HTTP ${response.code} - $body")
             }
             JSONObject(body).getString("login")
         }
@@ -66,7 +66,7 @@ class GitHubEngine {
         client.newCall(checkReq).execute().use { res ->
             if (res.isSuccessful) {
                 val htmlUrl = JSONObject(res.body?.string().orEmpty())
-                    .optString("html_url", "https://github.com/$owner/$repoName")
+                    .optString("html_url", "[https://github.com/$owner/$repoName](https://github.com/$owner/$repoName)")
                 return@withContext Pair(repoName, htmlUrl)
             }
         }
@@ -86,10 +86,10 @@ class GitHubEngine {
         client.newCall(createReq).execute().use { res ->
             val body = res.body?.string().orEmpty()
             if (!res.isSuccessful) {
-                throw Exception("Repo बनाने में एरर: HTTP ${res.code} - $body")
+                throw Exception("Error creating repo: HTTP ${res.code} - $body")
             }
             val htmlUrl = JSONObject(body)
-                .optString("html_url", "https://github.com/$owner/$repoName")
+                .optString("html_url", "[https://github.com/$owner/$repoName](https://github.com/$owner/$repoName)")
             Pair(repoName, htmlUrl)
         }
     }
@@ -138,7 +138,7 @@ class GitHubEngine {
 
         client.newCall(putReq).execute().use { res ->
             if (!res.isSuccessful) {
-                throw Exception("फ़ाइल अपलोड फ़ेल ($cleanPath): HTTP ${res.code} - ${res.body?.string().orEmpty()}")
+                throw Exception("File upload failed ($cleanPath): HTTP ${res.code} - ${res.body?.string().orEmpty()}")
             }
         }
     }
