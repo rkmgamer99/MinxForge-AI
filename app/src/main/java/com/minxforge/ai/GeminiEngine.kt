@@ -13,37 +13,65 @@ import java.util.concurrent.TimeUnit
 class GeminiEngine {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(45, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    private fun getModelQueue(selected: AiModelOption): List<String> {
-        return when (selected) {
-            AiModelOption.AUTO -> listOf("gemini-3.8-flash", "gemini-3.8-pro", "gemini-3.5-flash")
-            AiModelOption.HELIUM -> listOf("gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.8-pro")
-            AiModelOption.NEON -> listOf("gemini-3.8-pro", "gemini-3.8-flash", "gemini-3.5-flash")
-            AiModelOption.FLASH -> listOf("gemini-3.8-flash", "gemini-3.5-flash")
-            AiModelOption.PRO -> listOf("gemini-3.8-pro", "gemini-3.8-flash")
-        }
-    }
+    private val fallbackModels = listOf(
+        "gemini-3.8-flash",
+        "gemini-3.8-pro",
+        "gemini-3.5-flash"
+    )
 
     suspend fun generateProjectFiles(
         apiKey: String,
         config: ProjectConfig,
         onLog: (String) -> Unit
-    ): Pair<List<ProjectFile>, String> = withContext(Dispatchers.IO) {
-        val prompt = buildGenerationPrompt(config)
-        val (responseText, modelUsed) = callWithFallback(
+    ): Pair<List<ProjectFile>, String> {
+        val systemPrompt = """
+            You are MinxForge AI, a senior software architect and autonomous build engineer.
+            Plan the architecture carefully before writing code.
+            Generate a complete, compilable, production-ready project with NO placeholders, NO TODOs, and a working `.github/workflows/build.yml` that builds and uploads the final artifact (`.apk` for Android or `.jar` for Minecraft plugin/mod) using `actions/upload-artifact@v4`.
+
+            STRICT OUTPUT FORMAT:
+            Return ONLY a valid JSON object matching this exact schema (no extra commentary):
+            {
+              "files": [
+                {
+                  "path": "relative/path/to/file",
+                  "content": "full complete file content"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val userPrompt = """
+            Project Name: ${config.projectName}
+            Project Type: ${config.projectType}
+            Package/Group: ${config.packageName}
+            Description & Requirements:
+            ${config.prompt}
+
+            Include:
+            1. All build configuration files (`pom.xml` or `build.gradle.kts` / `settings.gradle.kts` / `gradle.properties`).
+            2. All complete source code files with proper imports and error handling.
+            3. Resource/config files (`plugin.yml`, `AndroidManifest.xml`, etc. as needed).
+            4. `.github/workflows/build.yml` configured with the correct Java version (Java 21 for modern Paper/Minecraft 1.20.5+/1.21+ or Java 17 for Android), building the artifact and uploading it via `actions/upload-artifact@v4`.
+        """.trimIndent()
+
+        val (rawResponse, usedModel) = callGeminiWithFallback(
             apiKey = apiKey,
-            selectedModel = config.aiModel,
-            prompt = prompt,
+            preferredModel = config.aiModel.modelId,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
             onLog = onLog
         )
-        val files = parseFilesFromResponse(responseText)
-        Pair(files, modelUsed)
+
+        val files = parseFilesFromResponse(rawResponse)
+        return Pair(files, usedModel)
     }
 
     suspend fun fixBuildErrors(
@@ -52,181 +80,147 @@ class GeminiEngine {
         existingFiles: List<ProjectFile>,
         errorLog: String,
         onLog: (String) -> Unit
-    ): Pair<List<ProjectFile>, String> = withContext(Dispatchers.IO) {
-        val prompt = buildFixPrompt(config, existingFiles, errorLog)
-        val (responseText, modelUsed) = callWithFallback(
-            apiKey = apiKey,
-            selectedModel = config.aiModel,
-            prompt = prompt,
-            onLog = onLog
-        )
-        val fixedFiles = parseFilesFromResponse(responseText)
-        Pair(fixedFiles, modelUsed)
-    }
+    ): Pair<List<ProjectFile>, String> {
+        val systemPrompt = """
+            You are MinxForge AI, an expert debugging and build-repair engineer.
+            Analyze the GitHub Actions failure log and the existing project files.
+            Fix ALL compilation errors, missing imports, dependency/version mismatches, and workflow issues.
+            Always return the FULL updated content for every file you modify or add.
 
-    private fun callWithFallback(
-        apiKey: String,
-        selectedModel: AiModelOption,
-        prompt: String,
-        onLog: (String) -> Unit
-    ): Pair<String, String> {
-        val models = getModelQueue(selectedModel)
-        var lastError = ""
-
-        for (model in models) {
-            try {
-                onLog("मॉडल ट्राई कर रहा है: $model ...")
-                val result = callGeminiApi(apiKey, model, prompt)
-                return Pair(result, model)
-            } catch (e: Exception) {
-                lastError = e.message ?: "Unknown error"
-                onLog("⚠ $model व्यस्त या लिमिट में है, अगले मॉडल पर स्विच कर रहा है...")
-            }
-        }
-
-        throw Exception("सभी Gemini मॉडल फ़ेल हो गए। आखिरी एरर: $lastError")
-    }
-
-    private fun callGeminiApi(apiKey: String, model: String, prompt: String): String {
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
-
-        val partsArray = JSONArray().put(JSONObject().put("text", prompt))
-        val contentsArray = JSONArray().put(JSONObject().put("parts", partsArray))
-        val generationConfig = JSONObject()
-            .put("temperature", 0.2)
-            .put("maxOutputTokens", 8192)
-
-        val requestJson = JSONObject()
-            .put("contents", contentsArray)
-            .put("generationConfig", generationConfig)
-
-        val body = requestJson.toString().toRequestBody(jsonMediaType)
-        val request = Request.Builder()
-            .url(url)
-            .post(body)
-            .build()
-
-        client.newCall(request).execute().use { response ->
-            val responseBody = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                throw Exception("HTTP ${response.code} ($model):$responseBody")
-            }
-
-            val json = JSONObject(responseBody)
-            val candidates = json.optJSONArray("candidates")
-                ?: throw Exception("Gemini से कोई उत्तर नहीं मिला।")
-            val content = candidates.getJSONObject(0).getJSONObject("content")
-            val parts = content.getJSONArray("parts")
-            return parts.getJSONObject(0).getString("text")
-        }
-    }
-
-    private fun buildGenerationPrompt(config: ProjectConfig): String {
-        val targetDetails = when (config.type) {
-            ProjectType.ANDROID_APP -> """
-                Project Type: Android App (Kotlin + Jetpack Compose + Material 3)
-                Must include:
-                - .github/workflows/build.yml (builds debug APK with Gradle 8.10.2 & JDK 17 and uploads artifact)
-                - settings.gradle.kts, build.gradle.kts, gradle.properties (android.useAndroidX=true)
-                - app/build.gradle.kts
-                - app/src/main/AndroidManifest.xml
-                - app/src/main/java/com/minxforge/generated/MainActivity.kt (complete working UI)
-            """.trimIndent()
-
-            ProjectType.MC_PLUGIN -> """
-                Project Type: Minecraft Plugin
-                Platform: ${config.pluginPlatform.displayName}
-                Target Version: ${config.pluginVersion}
-                Must include:
-                - .github/workflows/build.yml (builds plugin jar with Gradle/Maven & JDK 21 and uploads artifact)
-                - build.gradle or pom.xml
-                - src/main/resources/plugin.yml
-                - src/main/resources/config.yml
-                - Complete Java source files under src/main/java/
-            """.trimIndent()
-
-            ProjectType.MC_MOD -> """
-                Project Type: Minecraft Mod
-                Mod Loader: ${config.modLoader.displayName}
-                Target Version: ${config.modVersion}
-                Must include:
-                - .github/workflows/build.yml (builds mod jar with Gradle & JDK 21 and uploads artifact)
-                - build.gradle, settings.gradle, gradle.properties
-                - fabric.mod.json / mods.toml
-                - Complete Java source files
-            """.trimIndent()
-        }
-
-        return """
-            You are an expert autonomous software engineer. Generate a COMPLETE, ready-to-compile project.
-            Project Name: ${config.projectName}$targetDetails
-
-            User Requirements:
-            ${config.prompt}
-
-            IMPORTANT OUTPUT FORMAT:
-            Return ONLY a valid JSON object (no markdown outside JSON, no explanations) in this exact format:
+            STRICT OUTPUT FORMAT:
+            Return ONLY a valid JSON object matching this exact schema (no extra commentary):
             {
               "files": [
-                { "path": "exact/file/path.ext", "content": "full file content" }
+                {
+                  "path": "relative/path/to/file",
+                  "content": "complete fixed file content"
+                }
               ]
             }
         """.trimIndent()
-    }
 
-    private fun buildFixPrompt(
-        config: ProjectConfig,
-        existingFiles: List<ProjectFile>,
-        errorLog: String
-    ): String {
         val fileSummary = existingFiles.joinToString("\n\n") { file ->
-            "=== FILE: ${file.path} ===\n${file.content}"
-        }.take(24000)
+            "--- FILE: ${file.path} ---\n${file.content.take(4000)}"
+        }
 
-        return """
-            A GitHub Actions build FAILED for project "${config.projectName}" (${config.type.displayName}).
-            Analyze the exact error log and fix the broken file(s).
+        val userPrompt = """
+            Project Name: ${config.projectName}
+            Project Type: ${config.projectType}
 
-            ERROR LOG:
+            ERROR LOG FROM GITHUB ACTIONS:
             ${errorLog.take(6000)}
 
-            EXISTING FILES:
+            CURRENT PROJECT FILES:
             $fileSummary
 
-            IMPORTANT OUTPUT FORMAT:
-            Return ONLY a valid JSON object with the FIXED (or newly needed) files:
-            {
-              "files": [
-                { "path": "exact/file/path.ext", "content": "complete fixed file content" }
-              ]
-            }
+            Return only the complete fixed/new files needed to make GitHub Actions pass with a green check and upload the artifact.
         """.trimIndent()
+
+        val (rawResponse, usedModel) = callGeminiWithFallback(
+            apiKey = apiKey,
+            preferredModel = config.aiModel.modelId,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            onLog = onLog
+        )
+
+        val fixedFiles = parseFilesFromResponse(rawResponse)
+        return Pair(fixedFiles, usedModel)
     }
 
-    private fun parseFilesFromResponse(rawText: String): List<ProjectFile> {
-        val cleaned = rawText
+    private suspend fun callGeminiWithFallback(
+        apiKey: String,
+        preferredModel: String,
+        systemPrompt: String,
+        userPrompt: String,
+        onLog: (String) -> Unit
+    ): Pair<String, String> = withContext(Dispatchers.IO) {
+        val modelsToTry = buildList {
+            if (preferredModel.isNotBlank()) add(preferredModel)
+            fallbackModels.forEach { if (!contains(it)) add(it) }
+        }
+
+        var lastError: Exception? = null
+
+        for (model in modelsToTry) {
+            try {
+                onLog("📡 मॉडल से कनेक्ट हो रहा है: $model")
+                val url = "[https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey](https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey)"
+
+                val payload = JSONObject().apply {
+                    put("system_instruction", JSONObject().apply {
+                        put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
+                    })
+                    put("contents", JSONArray().put(JSONObject().apply {
+                        put("role", "user")
+                        put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
+                    }))
+                    put("generationConfig", JSONObject().apply {
+                        put("temperature", 0.2)
+                        put("responseMimeType", "application/json")
+                    })
+                }
+
+                val request = Request.Builder()
+                    .url(url)
+                    .post(payload.toString().toRequestBody(jsonMediaType))
+                    .build()
+
+                client.newCall(request).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        throw Exception("HTTP ${response.code}:${body.take(300)}")
+                    }
+
+                    val json = JSONObject(body)
+                    val text = json
+                        .optJSONArray("candidates")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("content")
+                        ?.optJSONArray("parts")
+                        ?.optJSONObject(0)
+                        ?.optString("text", "")
+                        .orEmpty()
+
+                    if (text.isBlank()) {
+                        throw Exception("$model ने खाली जवाब दिया।")
+                    }
+
+                    return@withContext Pair(text, model)
+                }
+            } catch (e: Exception) {
+                lastError = e
+                onLog("⚠ $model फ़ेल हुआ (${e.message?.take(80)}) — अगला मॉडल ट्राई कर रहा है...")
+            }
+        }
+
+        throw lastError ?: Exception("सभी Gemini मॉडल फ़ेल हो गए।")
+    }
+
+    private fun parseFilesFromResponse(raw: String): List<ProjectFile> {
+        val cleaned = raw
             .trim()
             .removePrefix("```json")
             .removePrefix("```")
             .removeSuffix("```")
             .trim()
 
-        val startIdx = cleaned.indexOf('{')
-        val endIdx = cleaned.lastIndexOf('}')
-        if (startIdx == -1 || endIdx == -1 || endIdx <= startIdx) {
-            throw Exception("Gemini के उत्तर से JSON पार्स नहीं हो पाया।")
+        val jsonStart = cleaned.indexOf('{')
+        val jsonEnd = cleaned.lastIndexOf('}')
+        if (jsonStart == -1 || jsonEnd <= jsonStart) {
+            return emptyList()
         }
 
-        val jsonText = cleaned.substring(startIdx, endIdx + 1)
-        val json = JSONObject(jsonText)
-        val filesArray = json.getJSONArray("files")
+        val jsonString = cleaned.substring(jsonStart, jsonEnd + 1)
+        val root = JSONObject(jsonString)
+        val arr = root.optJSONArray("files") ?: return emptyList()
 
         val result = mutableListOf<ProjectFile>()
-        for (i in 0 until filesArray.length()) {
-            val obj = filesArray.getJSONObject(i)
-            val path = obj.getString("path").trim()
-            val content = obj.getString("content")
-            if (path.isNotEmpty()) {
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val path = obj.optString("path", "").trim().trimStart('/')
+            val content = obj.optString("content", "")
+            if (path.isNotEmpty() && content.isNotEmpty()) {
                 result.add(ProjectFile(path = path, content = content))
             }
         }
