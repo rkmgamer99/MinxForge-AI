@@ -20,17 +20,46 @@ class GeminiEngine {
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
+    // Removed gemini-4-carbon and gemini-4-argon so Auto Fallback never gets stuck on them
     private val fallbackModels = listOf(
         "gemini-4-hydrogen",
         "gemini-4-neon",
         "gemini-4-helium",
         "gemini-3.8-flash",
-        "gemini-3.1-pro-preview",
-        "gemini-4-carbon",
-        "gemini-4-argon"
+        "gemini-3.1-pro-preview"
     )
 
     private val q = '"'
+
+    suspend fun fetchAvailableModels(apiKey: String): List<String> = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank()) return@withContext emptyList()
+        try {
+            val url = "https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey"
+            val request = Request.Builder().url(url).get().build()
+            client.newCall(request).execute().use { res ->
+                if (!res.isSuccessful) return@withContext emptyList()
+                val arr = JSONObject(res.body?.string().orEmpty()).optJSONArray("models")
+                    ?: return@withContext emptyList()
+                val list = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val methods = obj.optJSONArray("supportedGenerationMethods")
+                    val canGenerate = (0 until (methods?.length() ?: 0)).any {
+                        methods?.optString(it) == "generateContent"
+                    }
+                    if (canGenerate) {
+                        val name = obj.optString("name", "").removePrefix("models/")
+                        if (name.startsWith("gemini-")) {
+                            list.add(name)
+                        }
+                    }
+                }
+                list.distinct().sorted()
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
 
     suspend fun generateProjectFiles(
         apiKey: String,
