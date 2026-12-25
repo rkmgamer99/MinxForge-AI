@@ -34,7 +34,7 @@ class GeminiEngine {
         val systemPrompt = """
             You are MinxForge AI, a senior software architect and autonomous build engineer.
             Plan the architecture carefully before writing code.
-            Generate a complete, compilable, production-ready project with NO placeholders, NO TODOs, and a working `.github/workflows/build.yml` that builds and uploads the final artifact (${config.type.extension}) using `actions/upload-artifact@v4`.
+            Generate a complete, compilable, production-ready project with NO placeholders, NO TODOs, and a working .github/workflows/build.yml that builds and uploads the final artifact (${config.type.extension}) using actions/upload-artifact@v4.
 
             STRICT OUTPUT FORMAT:
             Return ONLY a valid JSON object matching this exact schema (no extra commentary):
@@ -61,10 +61,10 @@ class GeminiEngine {
             ${config.prompt}
 
             Include:
-            1. All build configuration files (`pom.xml` or `build.gradle.kts` / `settings.gradle.kts` / `gradle.properties`).
+            1. All build configuration files (pom.xml or build.gradle.kts / settings.gradle.kts / gradle.properties).
             2. All complete source code files with proper imports and error handling.
-            3. Resource/config files (`plugin.yml`, `fabric.mod.json`, `AndroidManifest.xml`, etc. as needed).
-            4. `.github/workflows/build.yml` configured with the correct Java version (Java 21 for Paper/Minecraft 1.20.5+/1.21+ or Java 17 for Android), building the artifact and uploading it via `actions/upload-artifact@v4`.
+            3. Resource/config files (plugin.yml, fabric.mod.json, AndroidManifest.xml, etc. as needed).
+            4. .github/workflows/build.yml configured with the correct Java version (Java 21 for Paper/Minecraft 1.20.5+/1.21+ or Java 17 for Android), building the artifact and uploading it via actions/upload-artifact@v4.
         """.trimIndent()
 
         val (rawResponse, usedModel) = callGeminiWithFallback(
