@@ -19,6 +19,7 @@ class AutoBuildLoop(
     val state: StateFlow<BuildState> = _state.asStateFlow()
 
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+    private val dateTimeFormat = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault())
 
     private fun addLog(message: String, level: LogLevel = LogLevel.INFO) {
         val entry = LogEntry(
@@ -47,13 +48,10 @@ class AutoBuildLoop(
         _state.value = BuildState()
     }
 
-    /**
-     * Runs the complete autonomous build + smart auto-fix loop
-     * with empty-fix protection and bounded retries.
-     */
     suspend fun startAutonomousBuild(
         settings: AppSettings,
-        config: ProjectConfig
+        config: ProjectConfig,
+        onHistoryUpdate: (ProjectHistoryItem) -> Unit = {}
     ) {
         val geminiKey = settings.geminiApiKey.trim()
         val ghToken = settings.githubToken.trim()
@@ -69,70 +67,107 @@ class AutoBuildLoop(
         _state.value = BuildState(
             status = BuildStatus.PLANNING,
             progress = 0.05f,
-            currentStep = "Connecting to GitHub...",
+            currentStep = if (config.isUpdateMode) "Connecting to GitHub for Update..." else "Connecting to GitHub...",
             attempt = 0,
             maxAttempts = maxAttempts
         )
 
+        var repoName = config.projectName.trim().replace(Regex("[^a-zA-Z0-9_-]"), "-").ifEmpty { "minxforge-project" }
+        var repoUrl = ""
+        var currentFiles = mutableListOf<GeneratedFile>()
+
         try {
-            // Step 1: Verify GitHub Token & Username
             val owner = settings.githubUsername.trim().ifEmpty {
                 github.getUsername(ghToken)
             }
             addLog("GitHub login successful: $owner", LogLevel.SUCCESS)
 
-            // Step 2: Generate Project Code using Gemini
-            updateStatus(BuildStatus.GENERATING_CODE, "Gemini AI is generating project code...", 0.15f)
-            addLog("Selecting model: ${config.aiModel.displayName}", LogLevel.INFO)
-
-            val (initialFiles, modelUsed) = gemini.generateProjectFiles(
-                apiKey = geminiKey,
-                config = config,
-                onLog = { msg -> addLog(msg, LogLevel.INFO) }
-            )
-
-            if (initialFiles.isEmpty()) {
-                throw Exception("Gemini did not return any project files.")
-            }
-
-            // Pick a main file for Live Preview
-            val previewFile = initialFiles.firstOrNull {
-                it.path.contains("MainActivity", ignoreCase = true) ||
-                    it.path.endsWith(".kt") ||
-                    it.path.endsWith(".java")
-            } ?: initialFiles.first()
-
-            _state.value = _state.value.copy(
-                activeModelUsed = modelUsed,
-                files = initialFiles,
-                livePreviewCode = previewFile.content
-            )
-            addLog("${initialFiles.size} files generated! (Model: $modelUsed)", LogLevel.SUCCESS)
-
-            // Step 3: Create / Get GitHub Repo
-            updateStatus(BuildStatus.UPLOADING_GITHUB, "Preparing GitHub repository...", 0.30f)
-            val (repoName, repoUrl) = github.createOrGetRepo(ghToken, owner, config.projectName)
+            // Prepare / Get repo first
+            val (rName, rUrl) = github.createOrGetRepo(ghToken, owner, config.projectName)
+            repoName = rName
+            repoUrl = rUrl
             _state.value = _state.value.copy(repoName = repoName, repoUrl = repoUrl)
             addLog("Repo ready: $repoUrl", LogLevel.SUCCESS)
 
-            // Step 4: Upload all generated files to GitHub
-            val currentFiles = initialFiles.toMutableList()
-            for ((index, file) in currentFiles.withIndex()) {
-                val uploadProgress = 0.30f + (0.25f * (index + 1) / currentFiles.size)
+            val filesToUpload: List<GeneratedFile>
+            val modelUsed: String
+
+            if (config.isUpdateMode) {
+                updateStatus(BuildStatus.GENERATING_CODE, "Fetching existing repo files...", 0.15f)
+                val existingFiles = github.fetchRepoFiles(ghToken, owner, repoName)
+                addLog("Fetched ${existingFiles.size} existing files from $repoName", LogLevel.INFO)
+
+                currentFiles.addAll(existingFiles)
+                updateStatus(BuildStatus.GENERATING_CODE, "Gemini AI is applying your updates...", 0.25f)
+                val (updated, used) = gemini.updateProjectFiles(
+                    apiKey = geminiKey,
+                    config = config,
+                    existingFiles = existingFiles,
+                    onLog = { msg -> addLog(msg, LogLevel.INFO) }
+                )
+                if (updated.isEmpty()) {
+                    throw Exception("Gemini did not return any updated files.")
+                }
+                filesToUpload = updated
+                modelUsed = used
+
+                for (u in updated) {
+                    val idx = currentFiles.indexOfFirst { it.path == u.path }
+                    if (idx >= 0) currentFiles[idx] = u else currentFiles.add(u)
+                }
+                addLog("${updated.size} files updated! (Model: $modelUsed)", LogLevel.SUCCESS)
+            } else {
+                updateStatus(BuildStatus.GENERATING_CODE, "Gemini AI is generating project code...", 0.15f)
+                addLog("Selecting model: ${config.aiModel.displayName}", LogLevel.INFO)
+
+                val (initialFiles, used) = gemini.generateProjectFiles(
+                    apiKey = geminiKey,
+                    config = config,
+                    onLog = { msg -> addLog(msg, LogLevel.INFO) }
+                )
+                if (initialFiles.isEmpty()) {
+                    throw Exception("Gemini did not return any project files.")
+                }
+                filesToUpload = initialFiles
+                modelUsed = used
+                currentFiles.addAll(initialFiles)
+                addLog("${initialFiles.size} files generated! (Model: $modelUsed)", LogLevel.SUCCESS)
+            }
+
+            val previewFile = currentFiles.firstOrNull {
+                it.path.contains("MainActivity", ignoreCase = true) ||
+                    it.path.endsWith(".kt") ||
+                    it.path.endsWith(".java")
+            } ?: currentFiles.first()
+
+            _state.value = _state.value.copy(
+                activeModelUsed = modelUsed,
+                files = currentFiles.toList(),
+                livePreviewCode = previewFile.content
+            )
+
+            // Upload new / updated files to GitHub
+            for ((index, file) in filesToUpload.withIndex()) {
+                val uploadProgress = 0.30f + (0.25f * (index + 1) / filesToUpload.size)
                 updateStatus(BuildStatus.UPLOADING_GITHUB, "Uploading: ${file.path}", uploadProgress)
+                val commitMsg = if (config.isUpdateMode) {
+                    "MinxForge AI Update: ${file.path}"
+                } else {
+                    "MinxForge AI: Add ${file.path}"
+                }
                 github.uploadOrUpdateFile(
                     token = ghToken,
                     owner = owner,
                     repo = repoName,
                     path = file.path,
                     content = file.content,
-                    commitMessage = "MinxForge AI: Add ${file.path}"
+                    commitMessage = commitMsg
                 )
                 addLog("Uploaded: ${file.path}", LogLevel.INFO)
                 delay(150)
             }
 
-            // Step 5: Autonomous Build & Smart Auto-Fix Loop
+            // Autonomous Build & Smart Auto-Fix Loop
             var previousRunId = 0L
             var attempt = 1
 
@@ -145,7 +180,6 @@ class AutoBuildLoop(
                 )
                 addLog("Waiting for workflow run to start (Attempt #$attempt)...", LogLevel.INFO)
 
-                // Wait for the new workflow run to appear (fast 3s polling)
                 var runInfo: WorkflowRunInfo? = null
                 for (waitTry in 1..20) {
                     if (!currentCoroutineContext().isActive) return
@@ -160,6 +194,7 @@ class AutoBuildLoop(
                 if (runInfo == null) {
                     addLog("No new Workflow Run detected after 60s. Stopping to prevent an infinite loop.", LogLevel.ERROR)
                     updateStatus(BuildStatus.FAILED, "Workflow run not found. Check GitHub Actions.", 0.65f)
+                    saveHistoryItem(onHistoryUpdate, config, repoName, repoUrl, "FAILED", currentFiles.size)
                     return
                 }
 
@@ -167,7 +202,6 @@ class AutoBuildLoop(
                 _state.value = _state.value.copy(runId = runInfo.id)
                 addLog("Actions Run #${runInfo.id} found (${runInfo.status})", LogLevel.INFO)
 
-                // Poll until build completes (fast 3s polling)
                 var completedRun: WorkflowRunInfo = runInfo
                 while (currentCoroutineContext().isActive && completedRun.status != "completed") {
                     delay(3000)
@@ -184,7 +218,6 @@ class AutoBuildLoop(
 
                 if (!currentCoroutineContext().isActive) return
 
-                // Check result!
                 if (completedRun.conclusion == "success") {
                     val artifactUrl = github.getArtifactUrl(ghToken, owner, repoName, completedRun.id).orEmpty()
                     _state.value = _state.value.copy(artifactUrl = artifactUrl)
@@ -193,17 +226,17 @@ class AutoBuildLoop(
                     if (artifactUrl.isNotEmpty()) {
                         addLog("Artifact ready: Tap the Download button.", LogLevel.SUCCESS)
                     }
+                    saveHistoryItem(onHistoryUpdate, config, repoName, repoUrl, "SUCCESS", currentFiles.size)
                     return
                 }
 
-                // Stop if we reached maxAttempts
                 if (attempt >= maxAttempts) {
                     addLog("Build failed after $maxAttempts attempts. Please check the logs on GitHub.", LogLevel.ERROR)
                     updateStatus(BuildStatus.FAILED, "Build failed (max retries reached).", 0.85f)
+                    saveHistoryItem(onHistoryUpdate, config, repoName, repoUrl, "FAILED", currentFiles.size)
                     return
                 }
 
-                // Build FAILED -> Fast Auto-Fix with Empty-Fix Guard!
                 addLog("Build #$attempt failed (${completedRun.conclusion ?: "unknown"}). Starting auto-fix...", LogLevel.ERROR)
                 updateStatus(
                     BuildStatus.FIXING_ERROR,
@@ -216,7 +249,6 @@ class AutoBuildLoop(
                 var fixedFiles: List<GeneratedFile> = emptyList()
                 var fixModel = ""
 
-                // Empty-Fix Guard: Retry Gemini up to 3 times directly without re-polling GitHub
                 for (fixTry in 1..3) {
                     if (!currentCoroutineContext().isActive) return
                     val (filesResult, modelResult) = gemini.fixBuildErrors(
@@ -241,17 +273,13 @@ class AutoBuildLoop(
                 if (fixedFiles.isEmpty()) {
                     addLog("Auto-fix could not generate updated files after 3 tries. Stopping loop.", LogLevel.ERROR)
                     updateStatus(BuildStatus.FAILED, "Auto-fix returned no files. Check GitHub logs.", 0.82f)
+                    saveHistoryItem(onHistoryUpdate, config, repoName, repoUrl, "FAILED", currentFiles.size)
                     return
                 }
 
-                // Update local list and push fixed files to GitHub (triggers next build)
                 for (fixed in fixedFiles) {
                     val idx = currentFiles.indexOfFirst { it.path == fixed.path }
-                    if (idx >= 0) {
-                        currentFiles[idx] = fixed
-                    } else {
-                        currentFiles.add(fixed)
-                    }
+                    if (idx >= 0) currentFiles[idx] = fixed else currentFiles.add(fixed)
 
                     github.uploadOrUpdateFile(
                         token = ghToken,
@@ -265,7 +293,6 @@ class AutoBuildLoop(
                     delay(150)
                 }
 
-                // Update state with latest files & preview
                 val updatedPreview = currentFiles.firstOrNull {
                     it.path.contains("MainActivity", ignoreCase = true) ||
                         it.path.endsWith(".kt") ||
@@ -283,6 +310,35 @@ class AutoBuildLoop(
         } catch (e: Exception) {
             updateStatus(BuildStatus.FAILED, "Error: ${e.message ?: "Unknown error"}", 0f)
             addLog("Critical error: ${e.message}", LogLevel.ERROR)
+            if (repoUrl.isNotEmpty()) {
+                saveHistoryItem(onHistoryUpdate, config, repoName, repoUrl, "FAILED", currentFiles.size)
+            }
         }
+    }
+
+    private fun saveHistoryItem(
+        callback: (ProjectHistoryItem) -> Unit,
+        config: ProjectConfig,
+        repoName: String,
+        repoUrl: String,
+        status: String,
+        fileCount: Int
+    ) {
+        callback(
+            ProjectHistoryItem(
+                projectName = config.projectName.ifBlank { repoName },
+                repoName = repoName,
+                repoUrl = repoUrl,
+                type = config.type,
+                pluginPlatform = config.pluginPlatform,
+                pluginVersion = config.pluginVersion,
+                modLoader = config.modLoader,
+                modVersion = config.modVersion,
+                lastStatus = status,
+                lastPrompt = config.prompt.take(120),
+                lastUpdated = dateTimeFormat.format(Date()),
+                fileCount = fileCount
+            )
+        )
     }
 }
