@@ -22,7 +22,12 @@ class GeminiEngine {
 
     private val fallbackModels = listOf(
         "gemini-4-hydrogen",
-        "gemini-3.8-flash"
+        "gemini-4-neon",
+        "gemini-4-helium",
+        "gemini-3.8-flash",
+        "gemini-3.1-pro-preview",
+        "gemini-4-carbon",
+        "gemini-4-argon"
     )
 
     private val q = '"'
@@ -144,7 +149,7 @@ class GeminiEngine {
         onLog: (String) -> Unit
     ): Pair<String, String> = withContext(Dispatchers.IO) {
         val modelsToTry = buildList {
-            if (preferredModel.isNotBlank() && preferredModel in fallbackModels) {
+            if (preferredModel.isNotBlank() && preferredModel != "auto") {
                 add(preferredModel)
             }
             fallbackModels.forEach { if (!contains(it)) add(it) }
@@ -154,7 +159,7 @@ class GeminiEngine {
 
         for (model in modelsToTry) {
             try {
-                onLog("मॉडल से कनेक्ट हो रहा है: $model")
+                onLog("Connecting to model: $model")
                 val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
 
                 val payload = JSONObject().apply {
@@ -193,18 +198,18 @@ class GeminiEngine {
                         .orEmpty()
 
                     if (text.isBlank()) {
-                        throw Exception("$model ने खाली जवाब दिया।")
+                        throw Exception("$model returned an empty response.")
                     }
 
                     return@withContext Pair(text, model)
                 }
             } catch (e: Exception) {
                 lastError = e
-                onLog("$model फ़ेल हुआ: " + (e.message ?: "अज्ञात एरर"))
+                onLog("$model failed: " + (e.message ?: "Unknown error"))
             }
         }
 
-        throw lastError ?: Exception("Gemini मॉडल से कनेक्शन फ़ेल हो गया।")
+        throw lastError ?: Exception("Failed to connect to all Gemini models.")
     }
 
     private fun parseFilesFromResponse(raw: String): List<GeneratedFile> {
@@ -221,19 +226,23 @@ class GeminiEngine {
             return emptyList()
         }
 
-        val jsonString = cleaned.substring(jsonStart, jsonEnd + 1)
-        val root = JSONObject(jsonString)
-        val arr = root.optJSONArray("files") ?: return emptyList()
+        return try {
+            val jsonString = cleaned.substring(jsonStart, jsonEnd + 1)
+            val root = JSONObject(jsonString)
+            val arr = root.optJSONArray("files") ?: return emptyList()
 
-        val result = mutableListOf<GeneratedFile>()
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val path = obj.optString("path", "").trim().trimStart('/')
-            val content = obj.optString("content", "")
-            if (path.isNotEmpty() && content.isNotEmpty()) {
-                result.add(GeneratedFile(path = path, content = content))
+            val result = mutableListOf<GeneratedFile>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val path = obj.optString("path", "").trim().trimStart('/')
+                val content = obj.optString("content", "")
+                if (path.isNotEmpty() && content.isNotEmpty()) {
+                    result.add(GeneratedFile(path = path, content = content))
+                }
             }
+            result
+        } catch (e: Exception) {
+            emptyList()
         }
-        return result
     }
 }
