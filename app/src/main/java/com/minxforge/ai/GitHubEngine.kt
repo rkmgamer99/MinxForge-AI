@@ -7,13 +7,15 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipInputStream
 
-data class BuildArtifact(
-    val name: String,
-    val downloadUrl: String,
-    val sizeBytes: Long
+data class WorkflowRunInfo(
+    val id: Long,
+    val status: String,
+    val conclusion: String?
 )
 
 class GitHubEngine {
@@ -44,11 +46,16 @@ class GitHubEngine {
         }
     }
 
-    suspend fun createRepoIfMissing(
+    suspend fun createOrGetRepo(
         token: String,
         owner: String,
-        repoName: String
-    ): Unit = withContext(Dispatchers.IO) {
+        projectName: String
+    ): Pair<String, String> = withContext(Dispatchers.IO) {
+        val repoName = projectName
+            .trim()
+            .replace(Regex("[^a-zA-Z0-9_-]"), "-")
+            .ifEmpty { "minxforge-project" }
+
         val checkReq = Request.Builder()
             .url("$baseUrl/repos/$owner/$repoName")
             .header("Authorization", "Bearer $token")
@@ -57,7 +64,11 @@ class GitHubEngine {
             .build()
 
         client.newCall(checkReq).execute().use { res ->
-            if (res.isSuccessful) return@withContext
+            if (res.isSuccessful) {
+                val htmlUrl = JSONObject(res.body?.string().orEmpty())
+                    .optString("html_url", "https://github.com/$owner/$repoName")
+                return@withContext Pair(repoName, htmlUrl)
+            }
         }
 
         val json = JSONObject()
@@ -73,21 +84,26 @@ class GitHubEngine {
             .build()
 
         client.newCall(createReq).execute().use { res ->
+            val body = res.body?.string().orEmpty()
             if (!res.isSuccessful) {
-                throw Exception("Repo बनाने में एरर: HTTP ${res.code} - ${res.body?.string().orEmpty()}")
+                throw Exception("Repo बनाने में एरर: HTTP ${res.code} - $body")
             }
+            val htmlUrl = JSONObject(body)
+                .optString("html_url", "https://github.com/$owner/$repoName")
+            Pair(repoName, htmlUrl)
         }
     }
 
     suspend fun uploadOrUpdateFile(
         token: String,
         owner: String,
-        repoName: String,
-        filePath: String,
+        repo: String,
+        path: String,
         content: String,
-        commitMessage: String = "Update $filePath"
+        commitMessage: String = "Update $path"
     ): Unit = withContext(Dispatchers.IO) {
-        val url = "$baseUrl/repos/$owner/$repoName/contents/$filePath"
+        val cleanPath = path.trimStart('/')
+        val url = "$baseUrl/repos/$owner/$repo/contents/$cleanPath"
 
         var existingSha: String? = null
         val getReq = Request.Builder()
@@ -122,7 +138,7 @@ class GitHubEngine {
 
         client.newCall(putReq).execute().use { res ->
             if (!res.isSuccessful) {
-                throw Exception("फ़ाइल अपलोड फ़ेल ($filePath): HTTP ${res.code} - ${res.body?.string().orEmpty()}")
+                throw Exception("फ़ाइल अपलोड फ़ेल ($cleanPath): HTTP ${res.code} - ${res.body?.string().orEmpty()}")
             }
         }
     }
@@ -130,10 +146,10 @@ class GitHubEngine {
     suspend fun getLatestWorkflowRun(
         token: String,
         owner: String,
-        repoName: String
-    ): JSONObject? = withContext(Dispatchers.IO) {
+        repo: String
+    ): WorkflowRunInfo? = withContext(Dispatchers.IO) {
         val request = Request.Builder()
-            .url("$baseUrl/repos/$owner/$repoName/actions/runs?per_page=1")
+            .url("$baseUrl/repos/$owner/$repo/actions/runs?per_page=1")
             .header("Authorization", "Bearer $token")
             .header("Accept", "application/vnd.github+json")
             .get()
@@ -142,39 +158,87 @@ class GitHubEngine {
         client.newCall(request).execute().use { res ->
             if (!res.isSuccessful) return@withContext null
             val runs = JSONObject(res.body?.string().orEmpty()).optJSONArray("workflow_runs")
-            if (runs != null && runs.length() > 0) runs.getJSONObject(0) else null
+            if (runs != null && runs.length() > 0) {
+                val obj = runs.getJSONObject(0)
+                WorkflowRunInfo(
+                    id = obj.optLong("id", 0L),
+                    status = obj.optString("status", ""),
+                    conclusion = if (obj.isNull("conclusion")) null else obj.optString("conclusion")
+                )
+            } else {
+                null
+            }
         }
     }
 
-    suspend fun getRunArtifacts(
+    suspend fun getArtifactUrl(
         token: String,
         owner: String,
-        repoName: String,
+        repo: String,
         runId: Long
-    ): List<BuildArtifact> = withContext(Dispatchers.IO) {
+    ): String? = withContext(Dispatchers.IO) {
         val request = Request.Builder()
-            .url("$baseUrl/repos/$owner/$repoName/actions/runs/$runId/artifacts")
+            .url("$baseUrl/repos/$owner/$repo/actions/runs/$runId/artifacts")
             .header("Authorization", "Bearer $token")
             .header("Accept", "application/vnd.github+json")
             .get()
             .build()
 
         client.newCall(request).execute().use { res ->
-            if (!res.isSuccessful) return@withContext emptyList()
+            if (!res.isSuccessful) return@withContext null
             val arr = JSONObject(res.body?.string().orEmpty()).optJSONArray("artifacts")
-                ?: return@withContext emptyList()
-            val list = mutableListOf<BuildArtifact>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                list.add(
-                    BuildArtifact(
-                        name = obj.optString("name", "build-output"),
-                        downloadUrl = obj.optString("archive_download_url", ""),
-                        sizeBytes = obj.optLong("size_in_bytes", 0L)
-                    )
-                )
+                ?: return@withContext null
+            if (arr.length() > 0) {
+                arr.getJSONObject(0).optString("archive_download_url", null)
+            } else {
+                null
             }
-            list
+        }
+    }
+
+    suspend fun getFailedRunLogs(
+        token: String,
+        owner: String,
+        repo: String,
+        runId: Long
+    ): String = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url("$baseUrl/repos/$owner/$repo/actions/runs/$runId/logs")
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/vnd.github+json")
+            .get()
+            .build()
+
+        client.newCall(request).execute().use { res ->
+            if (!res.isSuccessful) {
+                return@withContext "GitHub Actions run #$runId failed (HTTP ${res.code} while fetching logs)."
+            }
+            val bytes = res.body?.bytes() ?: return@withContext "No log bytes returned."
+            val sb = StringBuilder()
+            try {
+                ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        if (!entry.isDirectory && entry.name.endsWith(".txt")) {
+                            val text = zis.bufferedReader().readText()
+                            val errorLines = text.lines().filter {
+                                it.contains("error", ignoreCase = true) ||
+                                    it.contains("failed", ignoreCase = true) ||
+                                    it.contains("exception", ignoreCase = true) ||
+                                    it.contains("e: file://", ignoreCase = true)
+                            }
+                            if (errorLines.isNotEmpty()) {
+                                sb.appendLine("=== ${entry.name} ===")
+                                errorLines.takeLast(60).forEach { sb.appendLine(it) }
+                            }
+                        }
+                        entry = zis.nextEntry
+                    }
+                }
+            } catch (e: Exception) {
+                return@withContext "Log unzip error: ${e.message}"
+            }
+            sb.toString().ifBlank { "Build failed in run #$runId. Check build.yml, imports, and dependencies." }
         }
     }
 }
