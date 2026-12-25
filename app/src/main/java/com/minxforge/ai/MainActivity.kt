@@ -209,7 +209,7 @@ fun MinxForgeApp(autoBuildLoop: AutoBuildLoop) {
                         if (settings.geminiApiKey.isBlank() || settings.githubToken.isBlank()) {
                             Toast.makeText(
                                 context,
-                                "पहले Settings में Gemini Key और GitHub Token सेव करो!",
+                                "Please save your Gemini API Key and GitHub Token in Settings first!",
                                 Toast.LENGTH_LONG
                             ).show()
                             selectedTab = 2
@@ -218,19 +218,19 @@ fun MinxForgeApp(autoBuildLoop: AutoBuildLoop) {
                         if (projectConfig.prompt.isBlank()) {
                             Toast.makeText(
                                 context,
-                                "बताओ क्या बनाना है! (Prompt लिखो)",
+                                "Please describe what to build! (Enter a prompt)",
                                 Toast.LENGTH_SHORT
                             ).show()
                             return@BuildTab
                         }
 
-                        // 1. पहले मौजूदा रिपॉजिटरी नाम और प्रॉम्प्ट को बिल्ड के लिए कॉपी कर लो
+                        // Copy current repository name and prompt for the build
                         val buildConfig = projectConfig.copy(
                             projectName = projectConfig.projectName.trim().ifEmpty { "minxforge-project" },
                             maxAutoFixRetries = settings.maxRetries
                         )
 
-                        // 2. अब UI से Repository Name और Prompt तुरंत गायब (clear) कर दो
+                        // Clear Repository Name and Prompt fields immediately from the UI
                         projectConfig = projectConfig.copy(
                             projectName = "",
                             prompt = ""
@@ -254,7 +254,7 @@ fun MinxForgeApp(autoBuildLoop: AutoBuildLoop) {
                             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
                             context.startActivity(intent)
                         } catch (e: Exception) {
-                            Toast.makeText(context, "लिंक नहीं खुल सका", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Unable to open link", Toast.LENGTH_SHORT).show()
                         }
                     },
                     onReset = { autoBuildLoop.reset() }
@@ -270,7 +270,7 @@ fun MinxForgeApp(autoBuildLoop: AutoBuildLoop) {
                             .putString("github_user", updated.githubUsername.trim())
                             .putInt("max_retries", updated.maxRetries.coerceIn(1, 10))
                             .apply()
-                        Toast.makeText(context, "✅ Settings सेव हो गईं!", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Settings saved successfully!", Toast.LENGTH_SHORT).show()
                     }
                 )
             }
@@ -299,7 +299,7 @@ fun BuildTab(
             OutlinedTextField(
                 value = config.projectName,
                 onValueChange = { onConfigChange(config.copy(projectName = it)) },
-                placeholder = { Text("जैसे: MinxBoard या AuraX (Generate के बाद साफ़ हो जाएगा)") },
+                placeholder = { Text("e.g., MinxBoard or AuraX (clears after build starts)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -307,7 +307,7 @@ fun BuildTab(
 
         // Project Type Selector
         GlassCard {
-            Text("क्या बनाना है?", fontWeight = FontWeight.SemiBold, color = NeonCyan, fontSize = 13.sp)
+            Text("Project Type", fontWeight = FontWeight.SemiBold, color = NeonCyan, fontSize = 13.sp)
             Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -392,7 +392,7 @@ fun BuildTab(
 
                 ProjectType.ANDROID_APP -> {
                     Text(
-                        "📱 Jetpack Compose + Material 3 + GitHub APK Build (Live Preview ऑन)",
+                        "Jetpack Compose + Material 3 + GitHub APK Build (Live Preview On)",
                         fontSize = 12.sp,
                         color = VoltGreen
                     )
@@ -400,9 +400,9 @@ fun BuildTab(
             }
         }
 
-        // AI Model Selector (Auto / Helium / Neon)
+        // AI Model Selector (Reads options directly from AiModelOption in Models.kt)
         GlassCard {
-            Text("AI मॉडल चुनें (Auto / Helium / Neon)", fontWeight = FontWeight.SemiBold, color = NeonPurple, fontSize = 13.sp)
+            Text("Select AI Model", fontWeight = FontWeight.SemiBold, color = NeonPurple, fontSize = 13.sp)
             Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -427,13 +427,13 @@ fun BuildTab(
 
         // Prompt Input
         GlassCard {
-            Text("फीचर्स और कमांड्स लिखो (Prompt)", fontWeight = FontWeight.SemiBold, color = NeonCyan, fontSize = 13.sp)
+            Text("Features & Commands (Prompt)", fontWeight = FontWeight.SemiBold, color = NeonCyan, fontSize = 13.sp)
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = config.prompt,
                 onValueChange = { onConfigChange(config.copy(prompt = it)) },
                 placeholder = {
-                    Text("जैसे: MinxBoard प्लगइन बनाओ जिसमें animated scoreboard, TAB list, holograms और leaderboard GUI हो...")
+                    Text("e.g., Create a MinxBoard plugin with animated scoreboard, TAB list, holograms, and leaderboard GUI...")
                 },
                 minLines = 4,
                 maxLines = 8,
@@ -457,7 +457,7 @@ fun BuildTab(
             Icon(Icons.Default.RocketLaunch, contentDescription = null)
             Spacer(Modifier.width(8.dp))
             Text(
-                text = if (isBuilding) "बिल्ड चल रहा है..." else "START AUTONOMOUS BUILD",
+                text = if (isBuilding) "BUILDING..." else "START AUTONOMOUS BUILD",
                 fontWeight = FontWeight.Bold,
                 fontSize = 15.sp
             )
@@ -609,7 +609,7 @@ fun LiveTab(
                 )
             } else if (state.logs.isEmpty()) {
                 Text(
-                    text = "Build टैब से प्रोजेक्ट शुरू करो—यहाँ सारा काम और Auto-Fix लाइव दिखेगा।",
+                    text = "Start a project from the Build tab—progress and Auto-Fix logs will appear here live.",
                     color = TextMuted,
                     fontSize = 13.sp,
                     modifier = Modifier.align(Alignment.Center)
@@ -645,7 +645,7 @@ fun LiveTab(
             ) {
                 Icon(Icons.Default.Refresh, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
-                Text("नया बिल्ड शुरू करने के लिए रीसेट करो")
+                Text("Reset for New Build")
             }
         }
     }
@@ -677,7 +677,7 @@ fun SettingsTab(
             ) {
                 Text("API Keys & GitHub Setup", fontWeight = FontWeight.Bold, color = NeonPurple, fontSize = 15.sp)
                 TextButton(onClick = { showKeys = !showKeys }) {
-                    Text(if (showKeys) "छुपाएँ" else "दिखाएँ", color = NeonCyan, fontSize = 12.sp)
+                    Text(if (showKeys) "Hide" else "Show", color = NeonCyan, fontSize = 12.sp)
                 }
             }
 
@@ -708,7 +708,7 @@ fun SettingsTab(
                 value = githubUser,
                 onValueChange = { githubUser = it },
                 label = { Text("GitHub Username (Optional)") },
-                placeholder = { Text("खाली छोड़ोगे तो टोकन से खुद ले लेगा") },
+                placeholder = { Text("Leave empty to detect automatically from token") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -749,12 +749,12 @@ fun SettingsTab(
         }
 
         GlassCard {
-            Text("ज़रूरी जानकारी", fontWeight = FontWeight.SemiBold, color = WarningAmber, fontSize = 13.sp)
+            Text("Important Info", fontWeight = FontWeight.SemiBold, color = WarningAmber, fontSize = 13.sp)
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "• GitHub Token बनाते समय 'repo' और 'workflow' दोनों पर टिक ज़रूर लगाएँ।\n" +
-                    "• Auto Mode अपने आप खाली/उपलब्ध Gemini मॉडल पर स्विच हो जाता है।\n" +
-                    "• सभी कीज़ सिर्फ़ तुम्हारे फ़ोन के अंदर सेव रहती हैं।",
+                text = "• When creating your GitHub Token, check both 'repo' and 'workflow' scopes.\n" +
+                    "• Auto Mode automatically switches to an available Gemini model.\n" +
+                    "• All keys are stored locally on your device only.",
                 fontSize = 12.sp,
                 color = TextMuted,
                 lineHeight = 18.sp
