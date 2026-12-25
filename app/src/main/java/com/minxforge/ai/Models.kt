@@ -20,9 +20,13 @@ enum class ModLoader(val displayName: String) {
 
 enum class AiModelOption(val id: String, val displayName: String, val description: String) {
     AUTO("auto", "Auto (Smart Fallback)", "Automatically selects the fastest available model"),
-    HYDROGEN("gemini-4-hydrogen", "Gemini Hydrogen", "Cutting-edge speed and reliable coding"),
-    FLASH("gemini-3.8-flash", "Gemini 3.8 Flash", "Fast backup model for coding and fixes"),
-    PRO("gemini-2.5-pro", "Gemini Pro", "Deep reasoning and complex architecture")
+    NEON("gemini-4-neon", "Gemini 4 Neon", "Most powerful model for complex coding and architecture"),
+    HYDROGEN("gemini-4-hydrogen", "Gemini 4 Hydrogen", "Fast and reliable flagship coding model"),
+    HELIUM("gemini-4-helium", "Gemini 4 Helium", "Balanced speed and intelligence (65K output)"),
+    CARBON("gemini-4-carbon", "Gemini 4 Carbon", "Deep reasoning and complex debugging"),
+    ARGON("gemini-4-argon", "Gemini 4 Argon", "Strong reasoning and structured fixes"),
+    FLASH_38("gemini-3.8-flash", "Gemini 3.8 Flash", "Super fast backup model for coding and auto-fix"),
+    PRO_31("gemini-3.1-pro-preview", "Gemini 3.1 Pro", "Powerful pro model with 65K output limit")
 }
 
 enum class BuildStatus {
