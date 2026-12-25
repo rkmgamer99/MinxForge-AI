@@ -97,11 +97,11 @@ fun MinxForgeApp(autoBuildLoop: AutoBuildLoop) {
         )
     }
 
-    // Project Config State
+    // Project Config State (Starts empty so you can type a fresh repo name every time)
     var projectConfig by remember {
         mutableStateOf(
             ProjectConfig(
-                projectName = "MinxPlugin",
+                projectName = "",
                 prompt = "",
                 type = ProjectType.MC_PLUGIN,
                 pluginPlatform = PluginPlatform.PAPER,
@@ -223,11 +223,24 @@ fun MinxForgeApp(autoBuildLoop: AutoBuildLoop) {
                             ).show()
                             return@BuildTab
                         }
+
+                        // 1. पहले मौजूदा रिपॉजिटरी नाम और प्रॉम्प्ट को बिल्ड के लिए कॉपी कर लो
+                        val buildConfig = projectConfig.copy(
+                            projectName = projectConfig.projectName.trim().ifEmpty { "minxforge-project" },
+                            maxAutoFixRetries = settings.maxRetries
+                        )
+
+                        // 2. अब UI से Repository Name और Prompt तुरंत गायब (clear) कर दो
+                        projectConfig = projectConfig.copy(
+                            projectName = "",
+                            prompt = ""
+                        )
+
                         selectedTab = 1
                         scope.launch {
                             autoBuildLoop.startAutonomousBuild(
                                 settings = settings,
-                                config = projectConfig.copy(maxAutoFixRetries = settings.maxRetries)
+                                config = buildConfig
                             )
                         }
                     }
@@ -279,14 +292,14 @@ fun BuildTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Project Name
+        // Repository Name (clears automatically after hitting Build)
         GlassCard {
-            Text("प्रोजेक्ट का नाम", fontWeight = FontWeight.SemiBold, color = NeonCyan, fontSize = 13.sp)
+            Text("Repository Name (GitHub)", fontWeight = FontWeight.SemiBold, color = NeonCyan, fontSize = 13.sp)
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = config.projectName,
                 onValueChange = { onConfigChange(config.copy(projectName = it)) },
-                placeholder = { Text("जैसे: MinxBoard या AuraX") },
+                placeholder = { Text("जैसे: MinxBoard या AuraX (Generate के बाद साफ़ हो जाएगा)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
