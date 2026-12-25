@@ -21,6 +21,7 @@ class GeminiEngine {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private val fallbackModels = listOf(
+        "gemini-4-hydrogen",
         "gemini-3.8-flash"
     )
 
@@ -143,7 +144,7 @@ class GeminiEngine {
         onLog: (String) -> Unit
     ): Pair<String, String> = withContext(Dispatchers.IO) {
         val modelsToTry = buildList {
-            if (preferredModel.isNotBlank() && preferredModel == "gemini-3.8-flash") {
+            if (preferredModel.isNotBlank() && preferredModel in fallbackModels) {
                 add(preferredModel)
             }
             fallbackModels.forEach { if (!contains(it)) add(it) }
