@@ -6,6 +6,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.util.Base64
@@ -92,6 +93,66 @@ class GitHubEngine {
                 .optString("html_url", "https://github.com/$owner/$repoName")
             Pair(repoName, htmlUrl)
         }
+    }
+
+    /**
+     * Fetches existing text files from a GitHub repo for Update Mode.
+     */
+    suspend fun fetchRepoFiles(
+        token: String,
+        owner: String,
+        repo: String
+    ): List<GeneratedFile> = withContext(Dispatchers.IO) {
+        val result = mutableListOf<GeneratedFile>()
+        val treeReq = Request.Builder()
+            .url("$baseUrl/repos/$owner/$repo/git/trees/HEAD?recursive=1")
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/vnd.github+json")
+            .get()
+            .build()
+
+        val paths = mutableListOf<String>()
+        client.newCall(treeReq).execute().use { res ->
+            if (!res.isSuccessful) return@withContext emptyList()
+            val tree = JSONObject(res.body?.string().orEmpty()).optJSONArray("tree") ?: JSONArray()
+            for (i in 0 until tree.length()) {
+                val obj = tree.optJSONObject(i) ?: continue
+                if (obj.optString("type") == "blob") {
+                    val path = obj.optString("path", "")
+                    if (path.isNotBlank() &&
+                        !path.endsWith(".png") &&
+                        !path.endsWith(".jpg") &&
+                        !path.endsWith(".jar") &&
+                        !path.endsWith(".apk")
+                    ) {
+                        paths.add(path)
+                    }
+                }
+            }
+        }
+
+        for (path in paths.take(25)) {
+            val fileReq = Request.Builder()
+                .url("$baseUrl/repos/$owner/$repo/contents/$path")
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/vnd.github+json")
+                .get()
+                .build()
+
+            client.newCall(fileReq).execute().use { res ->
+                if (res.isSuccessful) {
+                    val json = JSONObject(res.body?.string().orEmpty())
+                    val encoded = json.optString("content", "").replace("\n", "").replace("\r", "")
+                    if (encoded.isNotBlank()) {
+                        try {
+                            val decoded = String(Base64.getDecoder().decode(encoded), Charsets.UTF_8)
+                            result.add(GeneratedFile(path = path, content = decoded))
+                        } catch (_: Exception) {}
+                    }
+                }
+            }
+        }
+        result
     }
 
     suspend fun uploadOrUpdateFile(
