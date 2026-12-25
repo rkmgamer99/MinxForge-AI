@@ -19,11 +19,10 @@ enum class ModLoader(val displayName: String) {
 }
 
 enum class AiModelOption(val id: String, val displayName: String, val description: String) {
-    AUTO("auto", "Auto (Smart Fallback)", "जो मॉडल खाली/फ़ास्ट हो खुद चुनेगा"),
-    HELIUM("helium", "Helium", "हाई-स्पीड और स्मार्ट कोडिंग"),
-    NEON("neon", "Neon", "गहरी रीज़निंग और कॉम्प्लेक्स फ़िक्स"),
-    FLASH("gemini-2.5-flash", "Gemini Flash", "तेज़ और लाइटवेट"),
-    PRO("gemini-2.5-pro", "Gemini Pro", "पावरफुल और सटीक")
+    AUTO("auto", "Auto (Smart Fallback)", "Automatically selects the fastest available model"),
+    HYDROGEN("gemini-4-hydrogen", "Gemini Hydrogen", "Cutting-edge speed and reliable coding"),
+    FLASH("gemini-3.8-flash", "Gemini 3.8 Flash", "Fast backup model for coding and fixes"),
+    PRO("gemini-2.5-pro", "Gemini Pro", "Deep reasoning and complex architecture")
 }
 
 enum class BuildStatus {
@@ -79,7 +78,7 @@ data class AppSettings(
 data class BuildState(
     val status: BuildStatus = BuildStatus.IDLE,
     val progress: Float = 0f,
-    val currentStep: String = "तैयार है",
+    val currentStep: String = "Ready",
     val attempt: Int = 0,
     val maxAttempts: Int = 6,
     val repoName: String = "",
