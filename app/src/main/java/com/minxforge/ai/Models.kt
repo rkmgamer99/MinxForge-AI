@@ -68,7 +68,23 @@ data class ProjectConfig(
     val modLoader: ModLoader = ModLoader.FABRIC,
     val modVersion: String = "1.21.4",
     val aiModel: AiModelOption = AiModelOption.AUTO,
-    val maxAutoFixRetries: Int = 6
+    val maxAutoFixRetries: Int = 6,
+    val isUpdateMode: Boolean = false
+)
+
+data class ProjectHistoryItem(
+    val projectName: String,
+    val repoName: String,
+    val repoUrl: String,
+    val type: ProjectType,
+    val pluginPlatform: PluginPlatform = PluginPlatform.PAPER,
+    val pluginVersion: String = "All Versions (1.21+)",
+    val modLoader: ModLoader = ModLoader.FABRIC,
+    val modVersion: String = "1.21.4",
+    val lastStatus: String = "SUCCESS",
+    val lastPrompt: String = "",
+    val lastUpdated: String = "",
+    val fileCount: Int = 0
 )
 
 data class AppSettings(
