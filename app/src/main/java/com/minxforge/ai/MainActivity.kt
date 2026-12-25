@@ -43,6 +43,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -80,7 +81,25 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = BgDark
                 ) {
-                    MinxForgeApp(autoBuildLoop = autoBuildLoop)
+                    val auth = remember { FirebaseAuth.getInstance() }
+                    var isLoggedIn by remember { mutableStateOf(auth.currentUser != null) }
+
+                    if (!isLoggedIn) {
+                        AuthScreen(
+                            onAuthSuccess = { isLoggedIn = true }
+                        )
+                    } else {
+                        MinxForgeApp(
+                            autoBuildLoop = autoBuildLoop,
+                            userDisplayName = auth.currentUser?.displayName
+                                ?: auth.currentUser?.email
+                                ?: "Developer",
+                            onSignOut = {
+                                auth.signOut()
+                                isLoggedIn = false
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -146,7 +165,11 @@ private fun saveProjectHistory(context: Context, items: List<ProjectHistoryItem>
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MinxForgeApp(autoBuildLoop: AutoBuildLoop) {
+fun MinxForgeApp(
+    autoBuildLoop: AutoBuildLoop,
+    userDisplayName: String,
+    onSignOut: () -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("minxforge_prefs", Context.MODE_PRIVATE) }
@@ -467,6 +490,8 @@ fun MinxForgeApp(autoBuildLoop: AutoBuildLoop) {
 
                 3 -> SettingsTab(
                     settings = settings,
+                    userDisplayName = userDisplayName,
+                    onSignOut = onSignOut,
                     onSave = { updated ->
                         settings = updated
                         prefs.edit()
@@ -904,6 +929,8 @@ fun LiveTab(
 @Composable
 fun SettingsTab(
     settings: AppSettings,
+    userDisplayName: String,
+    onSignOut: () -> Unit,
     onSave: (AppSettings) -> Unit
 ) {
     var geminiKey by remember { mutableStateOf(settings.geminiApiKey) }
@@ -996,6 +1023,37 @@ fun SettingsTab(
             Icon(Icons.Default.Save, contentDescription = null)
             Spacer(Modifier.width(8.dp))
             Text("SAVE SETTINGS", fontWeight = FontWeight.Bold)
+        }
+
+        GlassCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Signed In Account",
+                        fontWeight = FontWeight.Bold,
+                        color = NeonCyan,
+                        fontSize = 14.sp
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = userDisplayName,
+                        color = TextPrimary,
+                        fontSize = 13.sp
+                    )
+                }
+                OutlinedButton(
+                    onClick = onSignOut,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = ErrorRed)
+                ) {
+                    Icon(Icons.Default.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Sign Out", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
         }
     }
 }
