@@ -21,20 +21,20 @@ class GeminiEngine {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private val fallbackModels = listOf(
-        "gemini-3.8-flash",
-        "gemini-3.8-pro",
-        "gemini-3.5-flash"
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
+        "gemini-2.0-flash"
     )
 
     suspend fun generateProjectFiles(
         apiKey: String,
         config: ProjectConfig,
         onLog: (String) -> Unit
-    ): Pair<List<ProjectFile>, String> {
+    ): Pair<List<GeneratedFile>, String> {
         val systemPrompt = """
             You are MinxForge AI, a senior software architect and autonomous build engineer.
             Plan the architecture carefully before writing code.
-            Generate a complete, compilable, production-ready project with NO placeholders, NO TODOs, and a working `.github/workflows/build.yml` that builds and uploads the final artifact (`.apk` for Android or `.jar` for Minecraft plugin/mod) using `actions/upload-artifact@v4`.
+            Generate a complete, compilable, production-ready project with NO placeholders, NO TODOs, and a working `.github/workflows/build.yml` that builds and uploads the final artifact (${config.type.extension}) using `actions/upload-artifact@v4`.
 
             STRICT OUTPUT FORMAT:
             Return ONLY a valid JSON object matching this exact schema (no extra commentary):
@@ -48,23 +48,28 @@ class GeminiEngine {
             }
         """.trimIndent()
 
+        val platformDetails = when (config.type) {
+            ProjectType.MC_PLUGIN -> "Platform: ${config.pluginPlatform.displayName} \vert{} Version:${config.pluginVersion}"
+            ProjectType.MC_MOD -> "Mod Loader: ${config.modLoader.displayName} \vert{} Version:${config.modVersion}"
+            ProjectType.ANDROID_APP -> "Platform: Android (Jetpack Compose + Material 3)"
+        }
+
         val userPrompt = """
             Project Name: ${config.projectName}
-            Project Type: ${config.projectType}
-            Package/Group: ${config.packageName}
+            Project Type: ${config.type.displayName} (${config.type.extension})$platformDetails
             Description & Requirements:
             ${config.prompt}
 
             Include:
             1. All build configuration files (`pom.xml` or `build.gradle.kts` / `settings.gradle.kts` / `gradle.properties`).
             2. All complete source code files with proper imports and error handling.
-            3. Resource/config files (`plugin.yml`, `AndroidManifest.xml`, etc. as needed).
-            4. `.github/workflows/build.yml` configured with the correct Java version (Java 21 for modern Paper/Minecraft 1.20.5+/1.21+ or Java 17 for Android), building the artifact and uploading it via `actions/upload-artifact@v4`.
+            3. Resource/config files (`plugin.yml`, `fabric.mod.json`, `AndroidManifest.xml`, etc. as needed).
+            4. `.github/workflows/build.yml` configured with the correct Java version (Java 21 for Paper/Minecraft 1.20.5+/1.21+ or Java 17 for Android), building the artifact and uploading it via `actions/upload-artifact@v4`.
         """.trimIndent()
 
         val (rawResponse, usedModel) = callGeminiWithFallback(
             apiKey = apiKey,
-            preferredModel = config.aiModel.modelId,
+            preferredModel = config.aiModel.id,
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
             onLog = onLog
@@ -77,10 +82,10 @@ class GeminiEngine {
     suspend fun fixBuildErrors(
         apiKey: String,
         config: ProjectConfig,
-        existingFiles: List<ProjectFile>,
+        existingFiles: List<GeneratedFile>,
         errorLog: String,
         onLog: (String) -> Unit
-    ): Pair<List<ProjectFile>, String> {
+    ): Pair<List<GeneratedFile>, String> {
         val systemPrompt = """
             You are MinxForge AI, an expert debugging and build-repair engineer.
             Analyze the GitHub Actions failure log and the existing project files.
@@ -105,7 +110,7 @@ class GeminiEngine {
 
         val userPrompt = """
             Project Name: ${config.projectName}
-            Project Type: ${config.projectType}
+            Project Type: ${config.type.displayName}
 
             ERROR LOG FROM GITHUB ACTIONS:
             ${errorLog.take(6000)}
@@ -118,7 +123,7 @@ class GeminiEngine {
 
         val (rawResponse, usedModel) = callGeminiWithFallback(
             apiKey = apiKey,
-            preferredModel = config.aiModel.modelId,
+            preferredModel = config.aiModel.id,
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
             onLog = onLog
@@ -136,7 +141,9 @@ class GeminiEngine {
         onLog: (String) -> Unit
     ): Pair<String, String> = withContext(Dispatchers.IO) {
         val modelsToTry = buildList {
-            if (preferredModel.isNotBlank()) add(preferredModel)
+            if (preferredModel.isNotBlank() && preferredModel.startsWith("gemini-")) {
+                add(preferredModel)
+            }
             fallbackModels.forEach { if (!contains(it)) add(it) }
         }
 
@@ -145,7 +152,7 @@ class GeminiEngine {
         for (model in modelsToTry) {
             try {
                 onLog("📡 मॉडल से कनेक्ट हो रहा है: $model")
-                val url = "[https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey](https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey)"
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
 
                 val payload = JSONObject().apply {
                     put("system_instruction", JSONObject().apply {
@@ -197,7 +204,7 @@ class GeminiEngine {
         throw lastError ?: Exception("सभी Gemini मॉडल फ़ेल हो गए।")
     }
 
-    private fun parseFilesFromResponse(raw: String): List<ProjectFile> {
+    private fun parseFilesFromResponse(raw: String): List<GeneratedFile> {
         val cleaned = raw
             .trim()
             .removePrefix("```json")
@@ -215,13 +222,13 @@ class GeminiEngine {
         val root = JSONObject(jsonString)
         val arr = root.optJSONArray("files") ?: return emptyList()
 
-        val result = mutableListOf<ProjectFile>()
+        val result = mutableListOf<GeneratedFile>()
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
             val path = obj.optString("path", "").trim().trimStart('/')
             val content = obj.optString("content", "")
             if (path.isNotEmpty() && content.isNotEmpty()) {
-                result.add(ProjectFile(path = path, content = content))
+                result.add(GeneratedFile(path = path, content = content))
             }
         }
         return result
