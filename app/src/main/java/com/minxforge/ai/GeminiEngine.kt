@@ -10,6 +10,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
+data class ProjectFile(
+    val path: String,
+    val content: String
+)
+
 class GeminiEngine {
 
     private val client = OkHttpClient.Builder()
@@ -145,7 +150,7 @@ class GeminiEngine {
         for (model in modelsToTry) {
             try {
                 onLog("📡 मॉडल से कनेक्ट हो रहा है: $model")
-                val url = "[https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey](https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey)"
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
 
                 val payload = JSONObject().apply {
                     put("system_instruction", JSONObject().apply {
