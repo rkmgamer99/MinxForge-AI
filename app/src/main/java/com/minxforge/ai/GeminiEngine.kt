@@ -117,6 +117,14 @@ class GeminiEngine {
                 appendLine("2. All complete source code files with proper imports and error handling.")
                 appendLine("3. Resource/config files (plugin.yml, fabric.mod.json, AndroidManifest.xml, etc. as needed).")
                 appendLine("4. .github/workflows/build.yml configured with the correct Java version (Java 21 for Paper/Minecraft 1.20.5+/1.21+ or Java 17 for Android), building the artifact and uploading it via actions/upload-artifact@v4.")
+                if (config.type == ProjectType.ANDROID_APP) {
+                    appendLine()
+                    appendLine("MANDATORY AUTO-SIGNING & SEAMLESS IN-PLACE UPDATE SETUP:")
+                    appendLine("- Use a clean, fixed applicationId derived directly from the Project Name (e.g. 'com.minx.<sanitized_lowercase_name>'). Do NOT include any Firebase/google-services.json unless explicitly requested.")
+                    appendLine("- In app/build.gradle.kts, configure dynamic versionCode using System.getenv(\"GITHUB_RUN_NUMBER\")?.toIntOrNull() ?: 1 and versionName = \"1.0.\${versionCode}\".")
+                    appendLine("- In app/build.gradle.kts, add signingConfigs.create(\"fixed\") reading KEYSTORE_FILE, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD from System.getenv(), and assign it to both release and debug buildTypes when KEYSTORE_FILE is set.")
+                    appendLine("- In .github/workflows/build.yml, add a step BEFORE Gradle build that decodes secrets.KEYSTORE_BASE64 to release.keystore (and exports KEYSTORE_FILE, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD to GITHUB_ENV) whenever secrets.KEYSTORE_BASE64 is present, so every future update installs over the previous APK without uninstalling.")
+                }
             }
         }
 
@@ -142,6 +150,7 @@ class GeminiEngine {
             appendLine("You are MinxForge AI, a senior software engineer updating an existing project.")
             appendLine("Read the existing project files carefully and apply ONLY the requested updates while keeping all other working features intact.")
             appendLine("Return the FULL updated content for every file you modify or add.")
+            appendLine("If this is an Android app, preserve the existing applicationId and signingConfigs so updates install seamlessly without uninstalling.")
             appendLine()
             appendLine("STRICT OUTPUT FORMAT:")
             appendLine("Return ONLY a valid JSON object matching this exact schema (no extra commentary):")
