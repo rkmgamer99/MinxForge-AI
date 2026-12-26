@@ -34,7 +34,7 @@ class GeminiEngine {
     suspend fun fetchAvailableModels(apiKey: String): List<String> = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) return@withContext emptyList()
         try {
-            val url = "https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey"
+            val url = "https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey.trim()}"
             val request = Request.Builder().url(url).get().build()
             client.newCall(request).execute().use { res ->
                 if (!res.isSuccessful) return@withContext emptyList()
@@ -272,7 +272,7 @@ class GeminiEngine {
         for (model in modelsToTry) {
             try {
                 onLog("Connecting to model: $model")
-                val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=${apiKey.trim()}"
 
                 val payload = JSONObject().apply {
                     put("system_instruction", JSONObject().apply {
