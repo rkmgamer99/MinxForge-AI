@@ -28,7 +28,7 @@ class GitHubEngine {
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
-    private val baseUrl = "[https://api.github.com](https://api.github.com)"
+    private val baseUrl = "https://api.github.com"
 
     suspend fun getUsername(token: String): String = withContext(Dispatchers.IO) {
         val request = Request.Builder()
@@ -67,7 +67,7 @@ class GitHubEngine {
         client.newCall(checkReq).execute().use { res ->
             if (res.isSuccessful) {
                 val htmlUrl = JSONObject(res.body?.string().orEmpty())
-                    .optString("html_url", "[https://github.com/$owner/$repoName](https://github.com/$owner/$repoName)")
+                    .optString("html_url", "https://github.com/$owner/$repoName")
                 return@withContext Pair(repoName, htmlUrl)
             }
         }
@@ -90,7 +90,7 @@ class GitHubEngine {
                 throw Exception("Error creating repo: HTTP ${res.code} - $body")
             }
             val htmlUrl = JSONObject(body)
-                .optString("html_url", "[https://github.com/$owner/$repoName](https://github.com/$owner/$repoName)")
+                .optString("html_url", "https://github.com/$owner/$repoName")
             Pair(repoName, htmlUrl)
         }
     }
