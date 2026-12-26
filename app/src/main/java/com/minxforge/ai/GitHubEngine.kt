@@ -28,7 +28,7 @@ class GitHubEngine {
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
-    private val baseUrl = "https://api.github.com"
+    private val baseUrl = "[https://api.github.com](https://api.github.com)"
 
     suspend fun getUsername(token: String): String = withContext(Dispatchers.IO) {
         val request = Request.Builder()
@@ -67,7 +67,7 @@ class GitHubEngine {
         client.newCall(checkReq).execute().use { res ->
             if (res.isSuccessful) {
                 val htmlUrl = JSONObject(res.body?.string().orEmpty())
-                    .optString("html_url", "https://github.com/$owner/$repoName")
+                    .optString("html_url", "[https://github.com/$owner/$repoName](https://github.com/$owner/$repoName)")
                 return@withContext Pair(repoName, htmlUrl)
             }
         }
@@ -90,9 +90,55 @@ class GitHubEngine {
                 throw Exception("Error creating repo: HTTP ${res.code} - $body")
             }
             val htmlUrl = JSONObject(body)
-                .optString("html_url", "https://github.com/$owner/$repoName")
+                .optString("html_url", "[https://github.com/$owner/$repoName](https://github.com/$owner/$repoName)")
             Pair(repoName, htmlUrl)
         }
+    }
+
+    /**
+     * Auto-uploads a reusable generate-key.yml workflow so new Android repos
+     * can generate a fixed release keystore easily for seamless in-place updates.
+     */
+    suspend fun ensureAutoSigningWorkflow(
+        token: String,
+        owner: String,
+        repo: String
+    ) {
+        val workflowYaml = """
+            name: Generate Release Keystore
+            on:
+              workflow_dispatch:
+            jobs:
+              generate:
+                runs-on: ubuntu-latest
+                steps:
+                  - name: Set up JDK 17
+                    uses: actions/setup-java@v4
+                    with:
+                      distribution: 'temurin'
+                      java-version: '17'
+                  - name: Generate Keystore
+                    run: |
+                      keytool -genkeypair -v -keystore release.keystore \
+                        -alias minxkey -keyalg RSA -keysize 2048 -validity 10000 \
+                        -storepass minxpass123 -keypass minxpass123 \
+                        -dname "CN=Minx, OU=Dev, O=Minx, L=City, S=State, C=IN"
+                      base64 -w 0 release.keystore > keystore_base64.txt
+                  - name: Upload Keystore Base64
+                    uses: actions/upload-artifact@v4
+                    with:
+                      name: keystore-secrets
+                      path: keystore_base64.txt
+        """.trimIndent()
+
+        uploadOrUpdateFile(
+            token = token,
+            owner = owner,
+            repo = repo,
+            path = ".github/workflows/generate-key.yml",
+            content = workflowYaml,
+            commitMessage = "Add auto-signing keystore generator workflow"
+        )
     }
 
     /**
