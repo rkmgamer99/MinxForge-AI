@@ -67,6 +67,7 @@ class GeminiEngine {
         onLog: (String) -> Unit
     ): Pair<List<GeneratedFile>, String> {
         val isScriptMode = config.type == ProjectType.SCRIPT
+        val safeArtifactName = config.projectName.trim().replace(Regex("[^a-zA-Z0-9._-]"), "-").ifEmpty { "App" }
 
         val systemPrompt = buildString {
             appendLine("You are MinxForge AI, a senior software architect and autonomous build engineer.")
@@ -117,6 +118,7 @@ class GeminiEngine {
                 appendLine("2. All complete source code files with proper imports and error handling.")
                 appendLine("3. Resource/config files (plugin.yml, fabric.mod.json, AndroidManifest.xml, etc. as needed).")
                 appendLine("4. .github/workflows/build.yml configured with the correct Java version (Java 21 for Paper/Minecraft 1.20.5+/1.21+ or Java 17 for Android), building the artifact and uploading it via actions/upload-artifact@v4.")
+                appendLine("5. In .github/workflows/build.yml, BEFORE actions/upload-artifact@v4, rename the built output file to match the Project Name (e.g., 'mv app/build/outputs/apk/debug/*.apk app/build/outputs/apk/debug/$safeArtifactName.apk' for Android APKs, or rename the built jar to '$safeArtifactName.jar' for Minecraft Plugins/Mods) so unzipping never produces generic 'app-debug.apk' names.")
                 if (config.type == ProjectType.ANDROID_APP) {
                     appendLine()
                     appendLine("MANDATORY AUTO-SIGNING & SEAMLESS IN-PLACE UPDATE SETUP:")
