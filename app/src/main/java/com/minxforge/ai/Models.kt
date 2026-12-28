@@ -23,12 +23,12 @@ enum class AiModelOption(val id: String, val displayName: String, val descriptio
     AUTO("auto", "Auto (Smart Fallback)", "Automatically selects the best available model across both keys"),
     OPUS_55("claude-opus-5.5", "Claude Opus 5.5", "Most powerful model for complex coding"),
     ASTRA_63("gpt-6.3-astra", "GPT-6.3 Astra", "Top-tier coding and agentic architecture"),
+    CARBON("gemini-4-carbon", "Gemini 4 Carbon", "Deep reasoning and complex debugging"),
     HELIUM("gemini-4-helium", "Gemini 4 Helium", "Balanced speed and intelligence (65K output)"),
     HYDROGEN("gemini-4-hydrogen", "Gemini 4 Hydrogen", "Fast and reliable flagship coding model"),
     FLASH_38("gemini-3.8-flash", "Gemini 3.8 Flash", "Super fast backup model for coding and auto-fix"),
     PRO_31("gemini-3.1-pro-preview", "Gemini 3.1 Pro", "Powerful pro model with 65K output limit"),
     NEON("gemini-4-neon", "Gemini 4 Neon", "Heavy reasoning model (used last to save quota)"),
-    CARBON("gemini-4-carbon", "Gemini 4 Carbon", "Removed"),
     ARGON("gemini-4-argon", "Gemini 4 Argon", "Removed")
 }
 
