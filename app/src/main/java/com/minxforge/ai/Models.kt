@@ -93,7 +93,8 @@ data class AppSettings(
     val githubToken: String = "",
     val githubUsername: String = "",
     val defaultModel: AiModelOption = AiModelOption.AUTO,
-    val maxRetries: Int = 6
+    val maxRetries: Int = 6,
+    val timeoutMinutes: Int = 10
 )
 
 data class BuildState(
