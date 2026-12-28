@@ -169,7 +169,7 @@ private fun buildOneCommand(repoUrl: String): String {
     if (repoUrl.isBlank()) return ""
     val rawBase = repoUrl
         .trimEnd('/')
-        .replace("[https://github.com/](https://github.com/)", "[https://raw.githubusercontent.com/](https://raw.githubusercontent.com/)")
+        .replace("https://github.com/", "https://raw.githubusercontent.com/")
     return "curl -sSL $rawBase/main/install.sh | bash"
 }
 
