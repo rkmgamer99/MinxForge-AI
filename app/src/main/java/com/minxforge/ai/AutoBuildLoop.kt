@@ -53,13 +53,14 @@ class AutoBuildLoop(
         config: ProjectConfig,
         onHistoryUpdate: (ProjectHistoryItem) -> Unit = {}
     ) {
-        val geminiKey = settings.geminiApiKey.trim()
+        val primaryKey = settings.geminiApiKey.trim()
+        val secondaryKey = settings.secondaryApiKey.trim()
         val ghToken = settings.githubToken.trim()
         val timeoutMins = settings.timeoutMinutes.coerceAtLeast(1)
 
-        if (geminiKey.isEmpty() || ghToken.isEmpty()) {
+        if ((primaryKey.isEmpty() && secondaryKey.isEmpty()) || ghToken.isEmpty()) {
             updateStatus(BuildStatus.FAILED, "API Key or GitHub Token is missing!", 0f)
-            addLog("ERROR: Please save both Gemini API Key and GitHub Token in Settings.", LogLevel.ERROR)
+            addLog("ERROR: Please save at least one API Key and GitHub Token in Settings.", LogLevel.ERROR)
             return
         }
 
@@ -100,7 +101,8 @@ class AutoBuildLoop(
                 currentFiles.addAll(existingFiles)
                 updateStatus(BuildStatus.GENERATING_CODE, "AI is applying your updates...", 0.25f)
                 val (updated, used) = gemini.updateProjectFiles(
-                    apiKey = geminiKey,
+                    apiKey = primaryKey,
+                    secondaryApiKey = secondaryKey,
                     config = config,
                     existingFiles = existingFiles,
                     timeoutMinutes = timeoutMins,
@@ -122,7 +124,8 @@ class AutoBuildLoop(
                 addLog("Selecting model: ${config.aiModel.displayName} (Timeout: ${timeoutMins}m)", LogLevel.INFO)
 
                 val (initialFiles, used) = gemini.generateProjectFiles(
-                    apiKey = geminiKey,
+                    apiKey = primaryKey,
+                    secondaryApiKey = secondaryKey,
                     config = config,
                     timeoutMinutes = timeoutMins,
                     onLog = { msg -> addLog(msg, LogLevel.INFO) }
@@ -252,7 +255,8 @@ class AutoBuildLoop(
                 for (fixTry in 1..3) {
                     if (!currentCoroutineContext().isActive) return
                     val (filesResult, modelResult) = gemini.fixBuildErrors(
-                        apiKey = geminiKey,
+                        apiKey = primaryKey,
+                        secondaryApiKey = secondaryKey,
                         config = config,
                         existingFiles = currentFiles,
                         errorLog = errorLog,
