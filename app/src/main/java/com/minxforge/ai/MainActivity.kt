@@ -198,15 +198,19 @@ fun MinxForgeApp(
                 geminiApiKey = prefs.getString("gemini_key", "") ?: "",
                 githubToken = prefs.getString("github_token", "") ?: "",
                 githubUsername = prefs.getString("github_user", "") ?: "",
-                maxRetries = prefs.getInt("max_retries", 6)
+                maxRetries = prefs.getInt("max_retries", 6),
+                timeoutMinutes = prefs.getInt("timeout_minutes", 10)
             )
         )
     }
 
     var availableModels by remember { mutableStateOf<List<String>>(emptyList()) }
-    LaunchedEffect(settings.geminiApiKey) {
+    LaunchedEffect(settings.geminiApiKey, settings.timeoutMinutes) {
         if (settings.geminiApiKey.isNotBlank()) {
-            availableModels = geminiEngine.fetchAvailableModels(settings.geminiApiKey)
+            availableModels = geminiEngine.fetchAvailableModels(
+                apiKey = settings.geminiApiKey,
+                timeoutMinutes = settings.timeoutMinutes
+            )
         } else {
             availableModels = emptyList()
         }
@@ -514,6 +518,7 @@ fun MinxForgeApp(
                             .putString("github_token", updated.githubToken.trim())
                             .putString("github_user", updated.githubUsername.trim())
                             .putInt("max_retries", updated.maxRetries.coerceIn(1, 10))
+                            .putInt("timeout_minutes", updated.timeoutMinutes.coerceAtLeast(1))
                             .apply()
                         Toast.makeText(context, "Settings saved successfully!", Toast.LENGTH_SHORT).show()
                     }
@@ -1005,6 +1010,7 @@ fun SettingsTab(
     var githubToken by remember { mutableStateOf(settings.githubToken) }
     var githubUser by remember { mutableStateOf(settings.githubUsername) }
     var maxRetries by remember { mutableStateOf(settings.maxRetries.toString()) }
+    var timeoutMinutes by remember { mutableStateOf(settings.timeoutMinutes.toString()) }
     var showKeys by remember { mutableStateOf(false) }
 
     Column(
@@ -1066,6 +1072,15 @@ fun SettingsTab(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = timeoutMinutes,
+                onValueChange = { if (it.all { ch -> ch.isDigit() }) timeoutMinutes = it },
+                label = { Text("Timeout (Minutes, e.g. 10, 20, 100)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
         Button(
@@ -1075,7 +1090,8 @@ fun SettingsTab(
                         geminiApiKey = geminiKey,
                         githubToken = githubToken,
                         githubUsername = githubUser,
-                        maxRetries = maxRetries.toIntOrNull()?.coerceIn(1, 10) ?: 6
+                        maxRetries = maxRetries.toIntOrNull()?.coerceIn(1, 10) ?: 6,
+                        timeoutMinutes = timeoutMinutes.toIntOrNull()?.coerceAtLeast(1) ?: 10
                     )
                 )
             },
