@@ -55,6 +55,7 @@ class AutoBuildLoop(
     ) {
         val geminiKey = settings.geminiApiKey.trim()
         val ghToken = settings.githubToken.trim()
+        val timeoutMins = settings.timeoutMinutes.coerceAtLeast(1)
 
         if (geminiKey.isEmpty() || ghToken.isEmpty()) {
             updateStatus(BuildStatus.FAILED, "API Key or GitHub Token is missing!", 0f)
@@ -74,7 +75,7 @@ class AutoBuildLoop(
 
         var repoName = config.projectName.trim().replace(Regex("[^a-zA-Z0-9_-]"), "-").ifEmpty { "minxforge-project" }
         var repoUrl = ""
-        var currentFiles = mutableListOf<GeneratedFile>()
+        val currentFiles = mutableListOf<GeneratedFile>()
 
         try {
             val owner = settings.githubUsername.trim().ifEmpty {
@@ -82,7 +83,6 @@ class AutoBuildLoop(
             }
             addLog("GitHub login successful: $owner", LogLevel.SUCCESS)
 
-            // Prepare / Get repo first
             val (rName, rUrl) = github.createOrGetRepo(ghToken, owner, config.projectName)
             repoName = rName
             repoUrl = rUrl
@@ -98,15 +98,16 @@ class AutoBuildLoop(
                 addLog("Fetched ${existingFiles.size} existing files from $repoName", LogLevel.INFO)
 
                 currentFiles.addAll(existingFiles)
-                updateStatus(BuildStatus.GENERATING_CODE, "Gemini AI is applying your updates...", 0.25f)
+                updateStatus(BuildStatus.GENERATING_CODE, "AI is applying your updates...", 0.25f)
                 val (updated, used) = gemini.updateProjectFiles(
                     apiKey = geminiKey,
                     config = config,
                     existingFiles = existingFiles,
+                    timeoutMinutes = timeoutMins,
                     onLog = { msg -> addLog(msg, LogLevel.INFO) }
                 )
                 if (updated.isEmpty()) {
-                    throw Exception("Gemini did not return any updated files.")
+                    throw Exception("AI did not return any updated files.")
                 }
                 filesToUpload = updated
                 modelUsed = used
@@ -117,16 +118,17 @@ class AutoBuildLoop(
                 }
                 addLog("${updated.size} files updated! (Model: $modelUsed)", LogLevel.SUCCESS)
             } else {
-                updateStatus(BuildStatus.GENERATING_CODE, "Gemini AI is generating project code...", 0.15f)
-                addLog("Selecting model: ${config.aiModel.displayName}", LogLevel.INFO)
+                updateStatus(BuildStatus.GENERATING_CODE, "AI is generating project code...", 0.15f)
+                addLog("Selecting model: ${config.aiModel.displayName} (Timeout: ${timeoutMins}m)", LogLevel.INFO)
 
                 val (initialFiles, used) = gemini.generateProjectFiles(
                     apiKey = geminiKey,
                     config = config,
+                    timeoutMinutes = timeoutMins,
                     onLog = { msg -> addLog(msg, LogLevel.INFO) }
                 )
                 if (initialFiles.isEmpty()) {
-                    throw Exception("Gemini did not return any project files.")
+                    throw Exception("AI did not return any project files.")
                 }
                 filesToUpload = initialFiles
                 modelUsed = used
@@ -146,7 +148,6 @@ class AutoBuildLoop(
                 livePreviewCode = previewFile.content
             )
 
-            // Upload new / updated files to GitHub
             for ((index, file) in filesToUpload.withIndex()) {
                 val uploadProgress = 0.30f + (0.25f * (index + 1) / filesToUpload.size)
                 updateStatus(BuildStatus.UPLOADING_GITHUB, "Uploading: ${file.path}", uploadProgress)
@@ -167,7 +168,6 @@ class AutoBuildLoop(
                 delay(150)
             }
 
-            // Autonomous Build & Smart Auto-Fix Loop
             var previousRunId = 0L
             var attempt = 1
 
@@ -244,7 +244,7 @@ class AutoBuildLoop(
                     0.82f
                 )
                 val errorLog = github.getFailedRunLogs(ghToken, owner, repoName, completedRun.id)
-                addLog("Error log fetched. Sending to Gemini for auto-fix...", LogLevel.FIX)
+                addLog("Error log fetched. Sending to AI for auto-fix...", LogLevel.FIX)
 
                 var fixedFiles: List<GeneratedFile> = emptyList()
                 var fixModel = ""
@@ -256,6 +256,7 @@ class AutoBuildLoop(
                         config = config,
                         existingFiles = currentFiles,
                         errorLog = errorLog,
+                        timeoutMinutes = timeoutMins,
                         onLog = { msg -> addLog(msg, LogLevel.FIX) }
                     )
                     fixModel = modelResult
@@ -263,7 +264,7 @@ class AutoBuildLoop(
                         fixedFiles = filesResult
                         break
                     } else {
-                        addLog("Gemini returned no fix files (try $fixTry/3). Retrying in 2s...", LogLevel.WARNING)
+                        addLog("AI returned no fix files (try $fixTry/3). Retrying in 2s...", LogLevel.WARNING)
                         delay(2000)
                     }
                 }
