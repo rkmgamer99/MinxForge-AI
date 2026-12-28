@@ -25,7 +25,7 @@ class GeminiEngine {
             .build()
     }
 
-    // Argon बंद है, Carbon चालू है
+    // सिर्फ़ Argon बंद है — Carbon और बाकी सारे मॉडल्स चालू हैं
     private val blockedKeywords = listOf(
         "argon", "embedding", "imagen", "veo", "aqa", "tts", "whisper", "moderation"
     )
@@ -44,6 +44,20 @@ class GeminiEngine {
         "gemini-4-neon"
     )
 
+    private val bansosFallbackModels = listOf(
+        "claude-opus-5.5",
+        "claude-fable-5.2",
+        "gpt-6.3-astra",
+        "gpt-6.2-sol",
+        "gemini-4-carbon",
+        "qwen4-max",
+        "kimi-k3.1-pro",
+        "glm-5.4",
+        "minimax-m4",
+        "deepseek-v4.1-flash-1214",
+        "deepseek-v4.1-flash-1017"
+    )
+
     private val q = '"'
 
     private fun isAllowedModel(name: String): Boolean {
@@ -51,7 +65,7 @@ class GeminiEngine {
         return blockedKeywords.none { lower.contains(it) }
     }
 
-    // Power -> Fast क्रम (Claude Opus 5.5 सबसे पहले, Neon/Flash सबसे नीचे)
+    // Power -> Fast क्रम (Claude Opus 5.5 सबसे पहले, Neon और Flash सबसे नीचे)
     private fun modelPriority(id: String): Int {
         val lower = id.lowercase()
         return when {
@@ -62,17 +76,17 @@ class GeminiEngine {
             lower.contains("carbon") -> 5
             lower.contains("helium") -> 6
             lower.contains("hydrogen") -> 7
-            lower.contains("3.8-flash") -> 8
-            lower.contains("3.5-pro") && lower.contains("flash") -> 9
-            lower.contains("3.1-pro-preview") -> 10
-            lower.contains("qwen4-max") -> 11
-            lower.contains("kimi-k3.1-pro") -> 12
-            lower.contains("glm-5.4") -> 13
-            lower.contains("minimax-m4") -> 14
-            lower.contains("gemini-3") -> 16
-            lower.contains("pro") -> 25
-            lower.contains("gemini-2.5") -> 30
-            lower.contains("gemini-2.0") -> 35
+            lower.contains("qwen4-max") -> 8
+            lower.contains("kimi-k3.1-pro") -> 9
+            lower.contains("glm-5.4") -> 10
+            lower.contains("minimax-m4") -> 11
+            lower.contains("3.8-flash") -> 12
+            lower.contains("3.5-pro") && lower.contains("flash") -> 13
+            lower.contains("3.1-pro-preview") -> 14
+            lower.contains("gemini-3") -> 15
+            lower.contains("gemini-2.5-pro") -> 20
+            lower.contains("gemini-2.5-flash") -> 21
+            lower.contains("gemini-2.0") -> 22
             lower.contains("neon") -> 85
             lower.contains("deepseek-v4.1-flash-1214") -> 90
             lower.contains("deepseek-v4.1-flash-1017") -> 91
@@ -400,7 +414,10 @@ class GeminiEngine {
                     geminiFallbackModels.forEach { if (!contains(it) && isAllowedModel(it)) add(it) }
                 }
             } else {
-                live
+                buildList {
+                    addAll(live)
+                    bansosFallbackModels.forEach { if (!contains(it) && isAllowedModel(it)) add(it) }
+                }
             }
             candidates.filter { isAllowedModel(it) }.distinct().forEach { model ->
                 keyModels.add(Pair(k, model))
