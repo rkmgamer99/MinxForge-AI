@@ -1,349 +1,536 @@
 package com.minxforge.ai
 
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 
-class AutoBuildLoop(
-    private val gemini: GeminiEngine = GeminiEngine(),
-    private val github: GitHubEngine = GitHubEngine()
-) {
+class GeminiEngine {
 
-    private val _state = MutableStateFlow(BuildState())
-    val state: StateFlow<BuildState> = _state.asStateFlow()
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-    private val dateTimeFormat = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault())
-
-    private fun addLog(message: String, level: LogLevel = LogLevel.INFO) {
-        val entry = LogEntry(
-            timestamp = timeFormat.format(Date()),
-            message = message,
-            level = level
-        )
-        _state.value = _state.value.copy(
-            logs = (_state.value.logs + entry).takeLast(150)
-        )
+    private fun buildClient(timeoutMinutes: Int): OkHttpClient {
+        val safeMins = timeoutMinutes.coerceAtLeast(1).toLong()
+        return OkHttpClient.Builder()
+            .connectTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(120, TimeUnit.SECONDS)
+            .readTimeout(safeMins, TimeUnit.MINUTES)
+            .callTimeout(safeMins, TimeUnit.MINUTES)
+            .retryOnConnectionFailure(true)
+            .build()
     }
 
-    private fun updateStatus(
-        status: BuildStatus,
-        step: String,
-        progress: Float
-    ) {
-        _state.value = _state.value.copy(
-            status = status,
-            currentStep = step,
-            progress = progress.coerceIn(0f, 1f)
-        )
+    // Argon बंद है, Carbon चालू है
+    private val blockedKeywords = listOf(
+        "argon", "embedding", "imagen", "veo", "aqa", "tts", "whisper", "moderation"
+    )
+
+    private val geminiFallbackModels = listOf(
+        "gemini-4-carbon",
+        "gemini-4-helium",
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash",
+        "gemini-3.5-pro-flash-lite",
+        "gemini-3.1-pro-preview",
+        "gemini-3.0-flash",
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
+        "gemini-2.0-flash",
+        "gemini-4-neon"
+    )
+
+    private val q = '"'
+
+    private fun isAllowedModel(name: String): Boolean {
+        val lower = name.lowercase()
+        return blockedKeywords.none { lower.contains(it) }
     }
 
-    fun reset() {
-        _state.value = BuildState()
-    }
-
-    suspend fun startAutonomousBuild(
-        settings: AppSettings,
-        config: ProjectConfig,
-        onHistoryUpdate: (ProjectHistoryItem) -> Unit = {}
-    ) {
-        val primaryKey = settings.geminiApiKey.trim()
-        val secondaryKey = settings.secondaryApiKey.trim()
-        val ghToken = settings.githubToken.trim()
-        val timeoutMins = settings.timeoutMinutes.coerceAtLeast(1)
-
-        if ((primaryKey.isEmpty() && secondaryKey.isEmpty()) || ghToken.isEmpty()) {
-            updateStatus(BuildStatus.FAILED, "API Key or GitHub Token is missing!", 0f)
-            addLog("ERROR: Please save at least one API Key and GitHub Token in Settings.", LogLevel.ERROR)
-            return
+    // Power -> Fast क्रम (Claude Opus 5.5 सबसे पहले, Neon/Flash सबसे नीचे)
+    private fun modelPriority(id: String): Int {
+        val lower = id.lowercase()
+        return when {
+            lower.contains("claude-opus-5.5") -> 1
+            lower.contains("claude-fable-5.2") -> 2
+            lower.contains("gpt-6.3-astra") -> 3
+            lower.contains("gpt-6.2-sol") -> 4
+            lower.contains("carbon") -> 5
+            lower.contains("helium") -> 6
+            lower.contains("hydrogen") -> 7
+            lower.contains("3.8-flash") -> 8
+            lower.contains("3.5-pro") && lower.contains("flash") -> 9
+            lower.contains("3.1-pro-preview") -> 10
+            lower.contains("qwen4-max") -> 11
+            lower.contains("kimi-k3.1-pro") -> 12
+            lower.contains("glm-5.4") -> 13
+            lower.contains("minimax-m4") -> 14
+            lower.contains("gemini-3") -> 16
+            lower.contains("pro") -> 25
+            lower.contains("gemini-2.5") -> 30
+            lower.contains("gemini-2.0") -> 35
+            lower.contains("neon") -> 85
+            lower.contains("deepseek-v4.1-flash-1214") -> 90
+            lower.contains("deepseek-v4.1-flash-1017") -> 91
+            lower.contains("flash-lite") -> 96
+            lower.contains("flash") -> 99
+            else -> 50
         }
+    }
 
-        val maxAttempts = settings.maxRetries.coerceIn(1, 10)
+    private fun detectProviderBaseUrl(apiKey: String): Pair<String, String> {
+        val key = apiKey.trim()
+        return when {
+            key.startsWith("AIza") -> Pair("gemini", "https://generativelanguage.googleapis.com/v1beta")
+            key.startsWith("sk-or-") -> Pair("openai", "https://openrouter.ai/api/v1")
+            key.startsWith("gsk_") -> Pair("openai", "https://api.groq.com/openai/v1")
+            key.startsWith("sk-") -> Pair("openai", "https://bansos.gratis/v1")
+            else -> Pair("gemini", "https://generativelanguage.googleapis.com/v1beta")
+        }
+    }
 
-        _state.value = BuildState(
-            status = BuildStatus.PLANNING,
-            progress = 0.05f,
-            currentStep = if (config.isUpdateMode) "Connecting to GitHub for Update..." else "Connecting to GitHub...",
-            attempt = 0,
-            maxAttempts = maxAttempts
-        )
+    private suspend fun fetchModelsForSingleKey(
+        apiKey: String,
+        timeoutMinutes: Int
+    ): List<String> = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isBlank()) return@withContext emptyList()
 
-        var repoName = config.projectName.trim().replace(Regex("[^a-zA-Z0-9_-]"), "-").ifEmpty { "minxforge-project" }
-        var repoUrl = ""
-        val currentFiles = mutableListOf<GeneratedFile>()
+        val client = buildClient(timeoutMinutes)
+        val (providerType, baseUrl) = detectProviderBaseUrl(cleanKey)
 
         try {
-            val owner = settings.githubUsername.trim().ifEmpty {
-                github.getUsername(ghToken)
-            }
-            addLog("GitHub login successful: $owner", LogLevel.SUCCESS)
-
-            val (rName, rUrl) = github.createOrGetRepo(ghToken, owner, config.projectName)
-            repoName = rName
-            repoUrl = rUrl
-            _state.value = _state.value.copy(repoName = repoName, repoUrl = repoUrl)
-            addLog("Repo ready: $repoUrl", LogLevel.SUCCESS)
-
-            val filesToUpload: List<GeneratedFile>
-            val modelUsed: String
-
-            if (config.isUpdateMode) {
-                updateStatus(BuildStatus.GENERATING_CODE, "Fetching existing repo files...", 0.15f)
-                val existingFiles = github.fetchRepoFiles(ghToken, owner, repoName)
-                addLog("Fetched ${existingFiles.size} existing files from $repoName", LogLevel.INFO)
-
-                currentFiles.addAll(existingFiles)
-                updateStatus(BuildStatus.GENERATING_CODE, "AI is applying your updates...", 0.25f)
-                val (updated, used) = gemini.updateProjectFiles(
-                    apiKey = primaryKey,
-                    secondaryApiKey = secondaryKey,
-                    config = config,
-                    existingFiles = existingFiles,
-                    timeoutMinutes = timeoutMins,
-                    onLog = { msg -> addLog(msg, LogLevel.INFO) }
-                )
-                if (updated.isEmpty()) {
-                    throw Exception("AI did not return any updated files.")
+            if (providerType == "gemini") {
+                val url = "$baseUrl/models?key=$cleanKey"
+                val request = Request.Builder().url(url).get().build()
+                client.newCall(request).execute().use { res ->
+                    if (!res.isSuccessful) return@withContext emptyList()
+                    val arr = JSONObject(res.body?.string().orEmpty()).optJSONArray("models")
+                        ?: return@withContext emptyList()
+                    val list = mutableListOf<String>()
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val methods = obj.optJSONArray("supportedGenerationMethods")
+                        val canGenerate = (0 until (methods?.length() ?: 0)).any {
+                            methods?.optString(it) == "generateContent"
+                        }
+                        if (canGenerate) {
+                            val name = obj.optString("name", "").removePrefix("models/")
+                            if (name.startsWith("gemini-") && isAllowedModel(name)) {
+                                list.add(name)
+                            }
+                        }
+                    }
+                    list
                 }
-                filesToUpload = updated
-                modelUsed = used
-
-                for (u in updated) {
-                    val idx = currentFiles.indexOfFirst { it.path == u.path }
-                    if (idx >= 0) currentFiles[idx] = u else currentFiles.add(u)
-                }
-                addLog("${updated.size} files updated! (Model: $modelUsed)", LogLevel.SUCCESS)
             } else {
-                updateStatus(BuildStatus.GENERATING_CODE, "AI is generating project code...", 0.15f)
-                addLog("Selecting model: ${config.aiModel.displayName} (Timeout: ${timeoutMins}m)", LogLevel.INFO)
-
-                val (initialFiles, used) = gemini.generateProjectFiles(
-                    apiKey = primaryKey,
-                    secondaryApiKey = secondaryKey,
-                    config = config,
-                    timeoutMinutes = timeoutMins,
-                    onLog = { msg -> addLog(msg, LogLevel.INFO) }
-                )
-                if (initialFiles.isEmpty()) {
-                    throw Exception("AI did not return any project files.")
-                }
-                filesToUpload = initialFiles
-                modelUsed = used
-                currentFiles.addAll(initialFiles)
-                addLog("${initialFiles.size} files generated! (Model: $modelUsed)", LogLevel.SUCCESS)
-            }
-
-            val previewFile = currentFiles.firstOrNull {
-                it.path.contains("MainActivity", ignoreCase = true) ||
-                    it.path.endsWith(".kt") ||
-                    it.path.endsWith(".java")
-            } ?: currentFiles.first()
-
-            _state.value = _state.value.copy(
-                activeModelUsed = modelUsed,
-                files = currentFiles.toList(),
-                livePreviewCode = previewFile.content
-            )
-
-            for ((index, file) in filesToUpload.withIndex()) {
-                val uploadProgress = 0.30f + (0.25f * (index + 1) / filesToUpload.size)
-                updateStatus(BuildStatus.UPLOADING_GITHUB, "Uploading: ${file.path}", uploadProgress)
-                val commitMsg = if (config.isUpdateMode) {
-                    "MinxForge AI Update: ${file.path}"
-                } else {
-                    "MinxForge AI: Add ${file.path}"
-                }
-                github.uploadOrUpdateFile(
-                    token = ghToken,
-                    owner = owner,
-                    repo = repoName,
-                    path = file.path,
-                    content = file.content,
-                    commitMessage = commitMsg
-                )
-                addLog("Uploaded: ${file.path}", LogLevel.INFO)
-                delay(150)
-            }
-
-            var previousRunId = 0L
-            var attempt = 1
-
-            while (currentCoroutineContext().isActive && attempt <= maxAttempts) {
-                _state.value = _state.value.copy(attempt = attempt)
-                updateStatus(
-                    BuildStatus.BUILDING,
-                    "GitHub Actions build running (Attempt #$attempt/$maxAttempts)...",
-                    0.65f
-                )
-                addLog("Waiting for workflow run to start (Attempt #$attempt)...", LogLevel.INFO)
-
-                var runInfo: WorkflowRunInfo? = null
-                for (waitTry in 1..20) {
-                    if (!currentCoroutineContext().isActive) return
-                    delay(3000)
-                    val latest = github.getLatestWorkflowRun(ghToken, owner, repoName)
-                    if (latest != null && latest.id != previousRunId) {
-                        runInfo = latest
-                        break
+                val url = "$baseUrl/models"
+                val request = Request.Builder()
+                    .url(url)
+                    .addHeader("Authorization", "Bearer $cleanKey")
+                    .get()
+                    .build()
+                client.newCall(request).execute().use { res ->
+                    if (!res.isSuccessful) return@withContext emptyList()
+                    val arr = JSONObject(res.body?.string().orEmpty()).optJSONArray("data")
+                        ?: return@withContext emptyList()
+                    val list = mutableListOf<String>()
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id", "").trim()
+                        if (id.isNotBlank() && isAllowedModel(id)) {
+                            list.add(id)
+                        }
                     }
+                    list
                 }
-
-                if (runInfo == null) {
-                    addLog("No new Workflow Run detected after 60s. Stopping to prevent an infinite loop.", LogLevel.ERROR)
-                    updateStatus(BuildStatus.FAILED, "Workflow run not found. Check GitHub Actions.", 0.65f)
-                    saveHistoryItem(onHistoryUpdate, config, repoName, repoUrl, "FAILED", currentFiles.size)
-                    return
-                }
-
-                previousRunId = runInfo.id
-                _state.value = _state.value.copy(runId = runInfo.id)
-                addLog("Actions Run #${runInfo.id} found (${runInfo.status})", LogLevel.INFO)
-
-                var completedRun: WorkflowRunInfo = runInfo
-                while (currentCoroutineContext().isActive && completedRun.status != "completed") {
-                    delay(3000)
-                    val updated = github.getLatestWorkflowRun(ghToken, owner, repoName)
-                    if (updated != null && updated.id == runInfo.id) {
-                        completedRun = updated
-                        updateStatus(
-                            BuildStatus.BUILDING,
-                            "Build status: ${completedRun.status} (Attempt #$attempt/$maxAttempts)",
-                            0.75f
-                        )
-                    }
-                }
-
-                if (!currentCoroutineContext().isActive) return
-
-                if (completedRun.conclusion == "success") {
-                    val artifactUrl = github.getArtifactUrl(ghToken, owner, repoName, completedRun.id).orEmpty()
-                    _state.value = _state.value.copy(artifactUrl = artifactUrl)
-                    updateStatus(BuildStatus.SUCCESS, "Build succeeded! Ready to download.", 1f)
-                    addLog("GREEN CHECK! Build succeeded on attempt #$attempt!", LogLevel.SUCCESS)
-                    if (artifactUrl.isNotEmpty()) {
-                        addLog("Artifact ready: Tap the Download button.", LogLevel.SUCCESS)
-                    }
-                    saveHistoryItem(onHistoryUpdate, config, repoName, repoUrl, "SUCCESS", currentFiles.size)
-                    return
-                }
-
-                if (attempt >= maxAttempts) {
-                    addLog("Build failed after $maxAttempts attempts. Please check the logs on GitHub.", LogLevel.ERROR)
-                    updateStatus(BuildStatus.FAILED, "Build failed (max retries reached).", 0.85f)
-                    saveHistoryItem(onHistoryUpdate, config, repoName, repoUrl, "FAILED", currentFiles.size)
-                    return
-                }
-
-                addLog("Build #$attempt failed (${completedRun.conclusion ?: "unknown"}). Starting auto-fix...", LogLevel.ERROR)
-                updateStatus(
-                    BuildStatus.FIXING_ERROR,
-                    "Reading error logs and fixing code (Fix #$attempt)...",
-                    0.82f
-                )
-                val errorLog = github.getFailedRunLogs(ghToken, owner, repoName, completedRun.id)
-                addLog("Error log fetched. Sending to AI for auto-fix...", LogLevel.FIX)
-
-                var fixedFiles: List<GeneratedFile> = emptyList()
-                var fixModel = ""
-
-                for (fixTry in 1..3) {
-                    if (!currentCoroutineContext().isActive) return
-                    val (filesResult, modelResult) = gemini.fixBuildErrors(
-                        apiKey = primaryKey,
-                        secondaryApiKey = secondaryKey,
-                        config = config,
-                        existingFiles = currentFiles,
-                        errorLog = errorLog,
-                        timeoutMinutes = timeoutMins,
-                        onLog = { msg -> addLog(msg, LogLevel.FIX) }
-                    )
-                    fixModel = modelResult
-                    if (filesResult.isNotEmpty()) {
-                        fixedFiles = filesResult
-                        break
-                    } else {
-                        addLog("AI returned no fix files (try $fixTry/3). Retrying in 2s...", LogLevel.WARNING)
-                        delay(2000)
-                    }
-                }
-
-                _state.value = _state.value.copy(activeModelUsed = fixModel)
-
-                if (fixedFiles.isEmpty()) {
-                    addLog("Auto-fix could not generate updated files after 3 tries. Stopping loop.", LogLevel.ERROR)
-                    updateStatus(BuildStatus.FAILED, "Auto-fix returned no files. Check GitHub logs.", 0.82f)
-                    saveHistoryItem(onHistoryUpdate, config, repoName, repoUrl, "FAILED", currentFiles.size)
-                    return
-                }
-
-                for (fixed in fixedFiles) {
-                    val idx = currentFiles.indexOfFirst { it.path == fixed.path }
-                    if (idx >= 0) currentFiles[idx] = fixed else currentFiles.add(fixed)
-
-                    github.uploadOrUpdateFile(
-                        token = ghToken,
-                        owner = owner,
-                        repo = repoName,
-                        path = fixed.path,
-                        content = fixed.content,
-                        commitMessage = "MinxForge AI Auto-Fix #$attempt: ${fixed.path}"
-                    )
-                    addLog("Fix uploaded: ${fixed.path}", LogLevel.FIX)
-                    delay(150)
-                }
-
-                val updatedPreview = currentFiles.firstOrNull {
-                    it.path.contains("MainActivity", ignoreCase = true) ||
-                        it.path.endsWith(".kt") ||
-                        it.path.endsWith(".java")
-                } ?: currentFiles.first()
-
-                _state.value = _state.value.copy(
-                    files = currentFiles.toList(),
-                    livePreviewCode = updatedPreview.content
-                )
-                addLog("Triggered new GitHub Actions build with updated files...", LogLevel.INFO)
-                attempt++
             }
-
-        } catch (e: Exception) {
-            updateStatus(BuildStatus.FAILED, "Error: ${e.message ?: "Unknown error"}", 0f)
-            addLog("Critical error: ${e.message}", LogLevel.ERROR)
-            if (repoUrl.isNotEmpty()) {
-                saveHistoryItem(onHistoryUpdate, config, repoName, repoUrl, "FAILED", currentFiles.size)
-            }
+        } catch (_: Exception) {
+            emptyList()
         }
     }
 
-    private fun saveHistoryItem(
-        callback: (ProjectHistoryItem) -> Unit,
+    suspend fun fetchAllAvailableModels(
+        primaryApiKey: String,
+        secondaryApiKey: String = "",
+        timeoutMinutes: Int = 10
+    ): List<String> = withContext(Dispatchers.IO) {
+        val combined = mutableListOf<String>()
+        if (primaryApiKey.isNotBlank()) {
+            combined.addAll(fetchModelsForSingleKey(primaryApiKey, timeoutMinutes))
+        }
+        if (secondaryApiKey.isNotBlank()) {
+            combined.addAll(fetchModelsForSingleKey(secondaryApiKey, timeoutMinutes))
+        }
+        combined
+            .filter { isAllowedModel(it) }
+            .distinct()
+            .sortedWith(compareBy<String> { modelPriority(it) }.thenBy { it })
+    }
+
+    suspend fun generateProjectFiles(
+        apiKey: String,
+        secondaryApiKey: String = "",
         config: ProjectConfig,
-        repoName: String,
-        repoUrl: String,
-        status: String,
-        fileCount: Int
-    ) {
-        callback(
-            ProjectHistoryItem(
-                projectName = config.projectName.ifBlank { repoName },
-                repoName = repoName,
-                repoUrl = repoUrl,
-                type = config.type,
-                pluginPlatform = config.pluginPlatform,
-                pluginVersion = config.pluginVersion,
-                modLoader = config.modLoader,
-                modVersion = config.modVersion,
-                lastStatus = status,
-                lastPrompt = config.prompt.take(120),
-                lastUpdated = dateTimeFormat.format(Date()),
-                fileCount = fileCount
-            )
+        timeoutMinutes: Int = 10,
+        onLog: (String) -> Unit
+    ): Pair<List<GeneratedFile>, String> {
+        val isScriptMode = config.type == ProjectType.SCRIPT
+        val safeArtifactName = config.projectName.trim().replace(Regex("[^a-zA-Z0-9._-]"), "-").ifEmpty { "App" }
+
+        val systemPrompt = buildString {
+            appendLine("You are MinxForge AI, a senior software architect and autonomous build engineer.")
+            appendLine("Plan the architecture carefully before writing code.")
+            if (isScriptMode) {
+                appendLine("Generate a complete, production-ready, self-contained ONE-COMMAND Linux installer script named 'install.sh'.")
+                appendLine("The script must start with '#!/usr/bin/env bash' and 'set -e', include colored status logs, dependency checks/installation, folder creation, complete backend/frontend/config code written via heredocs, proper permissions (chmod +x), and auto-start or systemd setup where appropriate.")
+                appendLine("Also generate a clean 'README.md' with the single curl install command and a lightweight '.github/workflows/build.yml' that runs 'bash -n install.sh' to verify bash syntax.")
+                appendLine("NO placeholders, NO TODOs.")
+            } else {
+                appendLine("Generate a complete, compilable, production-ready project with NO placeholders, NO TODOs, and a working .github/workflows/build.yml that builds and uploads the final artifact (${config.type.extension}) using actions/upload-artifact@v4.")
+            }
+            appendLine()
+            appendLine("STRICT OUTPUT FORMAT:")
+            appendLine("Return ONLY a valid JSON object matching this exact schema (no extra commentary):")
+            appendLine("{")
+            appendLine("  ${q}files${q}: [")
+            appendLine("    {")
+            appendLine("      ${q}path${q}: ${q}relative/path/to/file${q},")
+            appendLine("      ${q}content${q}: ${q}full complete file content${q}")
+            appendLine("    }")
+            appendLine("  ]")
+            appendLine("}")
+        }
+
+        val platformDetails = when (config.type) {
+            ProjectType.MC_PLUGIN -> "Platform: " + config.pluginPlatform.displayName + " Version: " + config.pluginVersion
+            ProjectType.MC_MOD -> "Mod Loader: " + config.modLoader.displayName + " Version: " + config.modVersion
+            ProjectType.ANDROID_APP -> "Platform: Android Jetpack Compose Material 3"
+            ProjectType.SCRIPT -> "Platform: Linux Bash One-Command Installer (install.sh)"
+        }
+
+        val userPrompt = buildString {
+            appendLine("Project Name: " + config.projectName)
+            appendLine("Project Type: " + config.type.displayName + " " + config.type.extension)
+            appendLine(platformDetails)
+            appendLine("Description & Requirements:")
+            appendLine(config.prompt)
+            appendLine()
+            if (isScriptMode) {
+                appendLine("Include:")
+                appendLine("1. install.sh (complete, runnable, professional bash installer that sets up the entire panel/tool/server from a single command).")
+                appendLine("2. README.md (usage instructions and requirements).")
+                appendLine("3. .github/workflows/build.yml (lightweight workflow running 'bash -n install.sh' syntax check on push/workflow_dispatch).")
+            } else {
+                appendLine("Include:")
+                appendLine("1. All build configuration files (pom.xml or build.gradle.kts, settings.gradle.kts, gradle.properties).")
+                appendLine("2. All complete source code files with proper imports and error handling.")
+                appendLine("3. Resource/config files (plugin.yml, fabric.mod.json, AndroidManifest.xml, etc. as needed).")
+                appendLine("4. .github/workflows/build.yml configured with the correct Java version (Java 21 for Paper/Minecraft 1.20.5+/1.21+ or Java 17 for Android), building the artifact and uploading it via actions/upload-artifact@v4.")
+                appendLine("5. In .github/workflows/build.yml, BEFORE actions/upload-artifact@v4, rename the built output file to match the Project Name (e.g., 'mv app/build/outputs/apk/debug/*.apk app/build/outputs/apk/debug/$safeArtifactName.apk' for Android APKs, or rename the built jar to '$safeArtifactName.jar' for Minecraft Plugins/Mods) so unzipping never produces generic 'app-debug.apk' names.")
+                if (config.type == ProjectType.ANDROID_APP) {
+                    appendLine()
+                    appendLine("MANDATORY AUTO-SIGNING & SEAMLESS IN-PLACE UPDATE SETUP:")
+                    appendLine("- Use a clean, fixed applicationId derived directly from the Project Name (e.g. 'com.minx.<sanitized_lowercase_name>'). Do NOT include any Firebase/google-services.json unless explicitly requested.")
+                    appendLine("- In app/build.gradle.kts, configure dynamic versionCode using System.getenv(\"GITHUB_RUN_NUMBER\")?.toIntOrNull() ?: 1 and versionName = \"1.0.\${versionCode}\".")
+                    appendLine("- In app/build.gradle.kts, add signingConfigs.create(\"fixed\") reading KEYSTORE_FILE, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD from System.getenv(), and assign it to both release and debug buildTypes when KEYSTORE_FILE is set.")
+                    appendLine("- In .github/workflows/build.yml, add a step BEFORE Gradle build that decodes secrets.KEYSTORE_BASE64 to release.keystore (and exports KEYSTORE_FILE, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD to GITHUB_ENV) whenever secrets.KEYSTORE_BASE64 is present, so every future update installs over the previous APK without uninstalling.")
+                }
+            }
+        }
+
+        val (rawResponse, usedModel) = callAcrossAllKeys(
+            primaryApiKey = apiKey,
+            secondaryApiKey = secondaryApiKey,
+            preferredModel = config.aiModel.id,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            timeoutMinutes = timeoutMinutes,
+            onLog = onLog
         )
+
+        val files = parseFilesFromResponse(rawResponse)
+        return Pair(files, usedModel)
+    }
+
+    suspend fun updateProjectFiles(
+        apiKey: String,
+        secondaryApiKey: String = "",
+        config: ProjectConfig,
+        existingFiles: List<GeneratedFile>,
+        timeoutMinutes: Int = 10,
+        onLog: (String) -> Unit
+    ): Pair<List<GeneratedFile>, String> {
+        val systemPrompt = buildString {
+            appendLine("You are MinxForge AI, a senior software engineer updating an existing project.")
+            appendLine("Read the existing project files carefully and apply ONLY the requested updates while keeping all other working features intact.")
+            appendLine("Return the FULL updated content for every file you modify or add.")
+            appendLine("If this is an Android app, preserve the existing applicationId and signingConfigs so updates install seamlessly without uninstalling.")
+            appendLine()
+            appendLine("STRICT OUTPUT FORMAT:")
+            appendLine("Return ONLY a valid JSON object matching this exact schema (no extra commentary):")
+            appendLine("{")
+            appendLine("  ${q}files${q}: [")
+            appendLine("    {")
+            appendLine("      ${q}path${q}: ${q}relative/path/to/file${q},")
+            appendLine("      ${q}content${q}: ${q}complete updated file content${q}")
+            appendLine("    }")
+            appendLine("  ]")
+            appendLine("}")
+        }
+
+        val nl = '\n'
+        val fileSummary = existingFiles.joinToString("$nl$nl") { file ->
+            "--- FILE: " + file.path + " ---" + nl + file.content.take(4500)
+        }
+
+        val userPrompt = buildString {
+            appendLine("Project Name: " + config.projectName)
+            appendLine("Project Type: " + config.type.displayName)
+            appendLine()
+            appendLine("UPDATE REQUEST FROM USER:")
+            appendLine(config.prompt)
+            appendLine()
+            appendLine("EXISTING PROJECT FILES:")
+            appendLine(fileSummary)
+            appendLine()
+            appendLine("Return ONLY the modified or newly added files with complete, compilable code.")
+        }
+
+        val (rawResponse, usedModel) = callAcrossAllKeys(
+            primaryApiKey = apiKey,
+            secondaryApiKey = secondaryApiKey,
+            preferredModel = config.aiModel.id,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            timeoutMinutes = timeoutMinutes,
+            onLog = onLog
+        )
+
+        val updatedFiles = parseFilesFromResponse(rawResponse)
+        return Pair(updatedFiles, usedModel)
+    }
+
+    suspend fun fixBuildErrors(
+        apiKey: String,
+        secondaryApiKey: String = "",
+        config: ProjectConfig,
+        existingFiles: List<GeneratedFile>,
+        errorLog: String,
+        timeoutMinutes: Int = 10,
+        onLog: (String) -> Unit
+    ): Pair<List<GeneratedFile>, String> {
+        val systemPrompt = buildString {
+            appendLine("You are MinxForge AI, an expert debugging and build-repair engineer.")
+            appendLine("Analyze the GitHub Actions failure log and the existing project files.")
+            if (config.type == ProjectType.SCRIPT) {
+                appendLine("Fix ALL bash syntax errors, quoting issues, missing packages, or workflow issues in install.sh.")
+            } else {
+                appendLine("Fix ALL compilation errors, missing imports, dependency/version mismatches, and workflow issues.")
+            }
+            appendLine("Always return the FULL updated content for every file you modify or add.")
+            appendLine()
+            appendLine("STRICT OUTPUT FORMAT:")
+            appendLine("Return ONLY a valid JSON object matching this exact schema (no extra commentary):")
+            appendLine("{")
+            appendLine("  ${q}files${q}: [")
+            appendLine("    {")
+            appendLine("      ${q}path${q}: ${q}relative/path/to/file${q},")
+            appendLine("      ${q}content${q}: ${q}complete fixed file content${q}")
+            appendLine("    }")
+            appendLine("  ]")
+            appendLine("}")
+        }
+
+        val nl = '\n'
+        val fileSummary = existingFiles.joinToString("$nl$nl") { file ->
+            "--- FILE: " + file.path + " ---" + nl + file.content.take(4000)
+        }
+
+        val userPrompt = buildString {
+            appendLine("Project Name: " + config.projectName)
+            appendLine("Project Type: " + config.type.displayName)
+            appendLine()
+            appendLine("ERROR LOG FROM GITHUB ACTIONS:")
+            appendLine(errorLog.take(6000))
+            appendLine()
+            appendLine("CURRENT PROJECT FILES:")
+            appendLine(fileSummary)
+            appendLine()
+            appendLine("Return only the complete fixed/new files needed to make GitHub Actions pass with a green check.")
+        }
+
+        val (rawResponse, usedModel) = callAcrossAllKeys(
+            primaryApiKey = apiKey,
+            secondaryApiKey = secondaryApiKey,
+            preferredModel = config.aiModel.id,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            timeoutMinutes = timeoutMinutes,
+            onLog = onLog
+        )
+
+        val fixedFiles = parseFilesFromResponse(rawResponse)
+        return Pair(fixedFiles, usedModel)
+    }
+
+    private suspend fun callAcrossAllKeys(
+        primaryApiKey: String,
+        secondaryApiKey: String,
+        preferredModel: String,
+        systemPrompt: String,
+        userPrompt: String,
+        timeoutMinutes: Int,
+        onLog: (String) -> Unit
+    ): Pair<String, String> = withContext(Dispatchers.IO) {
+        val client = buildClient(timeoutMinutes)
+        val keys = listOf(primaryApiKey.trim(), secondaryApiKey.trim()).filter { it.isNotBlank() }.distinct()
+        val keyModels = mutableListOf<Pair<String, String>>()
+
+        for (k in keys) {
+            val (pType, _) = detectProviderBaseUrl(k)
+            val live = fetchModelsForSingleKey(k, timeoutMinutes)
+            val candidates = if (pType == "gemini") {
+                buildList {
+                    addAll(live)
+                    geminiFallbackModels.forEach { if (!contains(it) && isAllowedModel(it)) add(it) }
+                }
+            } else {
+                live
+            }
+            candidates.filter { isAllowedModel(it) }.distinct().forEach { model ->
+                keyModels.add(Pair(k, model))
+            }
+        }
+
+        val sortedCandidates = keyModels
+            .sortedWith(
+                compareBy<Pair<String, String>> { (_, model) ->
+                    if (preferredModel.isNotBlank() && preferredModel != "auto" && model == preferredModel) 0
+                    else modelPriority(model)
+                }.thenBy { it.second }
+            )
+
+        var lastError: Exception? = null
+
+        for ((k, model) in sortedCandidates) {
+            val (providerType, baseUrl) = detectProviderBaseUrl(k)
+            try {
+                onLog("Connecting to model: $model (timeout:${timeoutMinutes}m)")
+
+                val text = if (providerType == "gemini") {
+                    val url = "$baseUrl/models/$model:generateContent?key=$k"
+                    val payload = JSONObject().apply {
+                        put("system_instruction", JSONObject().apply {
+                            put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
+                        })
+                        put("contents", JSONArray().put(JSONObject().apply {
+                            put("role", "user")
+                            put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
+                        }))
+                        put("generationConfig", JSONObject().apply {
+                            put("temperature", 0.2)
+                            put("responseMimeType", "application/json")
+                        })
+                    }
+                    val request = Request.Builder()
+                        .url(url)
+                        .post(payload.toString().toRequestBody(jsonMediaType))
+                        .build()
+
+                    client.newCall(request).execute().use { response ->
+                        val body = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            throw Exception("HTTP " + response.code + ": " + body.take(300))
+                        }
+                        JSONObject(body)
+                            .optJSONArray("candidates")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("content")
+                            ?.optJSONArray("parts")
+                            ?.optJSONObject(0)
+                            ?.optString("text", "")
+                            .orEmpty()
+                    }
+                } else {
+                    val url = "$baseUrl/chat/completions"
+                    val payload = JSONObject().apply {
+                        put("model", model)
+                        put("temperature", 0.2)
+                        put("messages", JSONArray().apply {
+                            put(JSONObject().put("role", "system").put("content", systemPrompt))
+                            put(JSONObject().put("role", "user").put("content", userPrompt))
+                        })
+                    }
+                    val request = Request.Builder()
+                        .url(url)
+                        .addHeader("Authorization", "Bearer $k")
+                        .post(payload.toString().toRequestBody(jsonMediaType))
+                        .build()
+
+                    client.newCall(request).execute().use { response ->
+                        val body = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            throw Exception("HTTP " + response.code + ": " + body.take(300))
+                        }
+                        JSONObject(body)
+                            .optJSONArray("choices")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("message")
+                            ?.optString("content", "")
+                            .orEmpty()
+                    }
+                }
+
+                if (text.isBlank()) {
+                    throw Exception("$model returned an empty response.")
+                }
+
+                return@withContext Pair(text, model)
+            } catch (e: Exception) {
+                lastError = e
+                onLog("$model failed: " + (e.message ?: "Unknown error"))
+            }
+        }
+
+        throw lastError ?: Exception("Failed to connect to all models across both API keys.")
+    }
+
+    private fun parseFilesFromResponse(raw: String): List<GeneratedFile> {
+        val cleaned = raw
+            .trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+
+        val jsonStart = cleaned.indexOf('{')
+        val jsonEnd = cleaned.lastIndexOf('}')
+        if (jsonStart == -1 || jsonEnd <= jsonStart) {
+            return emptyList()
+        }
+
+        return try {
+            val jsonString = cleaned.substring(jsonStart, jsonEnd + 1)
+            val root = JSONObject(jsonString)
+            val arr = root.optJSONArray("files") ?: return emptyList()
+
+            val result = mutableListOf<GeneratedFile>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val path = obj.optString("path", "").trim().trimStart('/')
+                val content = obj.optString("content", "")
+                if (path.isNotEmpty() && content.isNotEmpty()) {
+                    result.add(GeneratedFile(path = path, content = content))
+                }
+            }
+            result
+        } catch (e: Exception) {
+            emptyList()
+        }
     }
 }
