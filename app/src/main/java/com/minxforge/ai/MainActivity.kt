@@ -692,7 +692,7 @@ fun BuildTab(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 AiModelOption.entries
-                    .filter { it != AiModelOption.CARBON && it != AiModelOption.ARGON }
+                    .filter { it != AiModelOption.ARGON }
                     .forEach { option ->
                         ChoiceChipBox(
                             label = option.displayName,
