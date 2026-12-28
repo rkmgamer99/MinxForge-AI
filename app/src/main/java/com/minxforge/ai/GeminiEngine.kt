@@ -12,16 +12,20 @@ import java.util.concurrent.TimeUnit
 
 class GeminiEngine {
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(60, TimeUnit.SECONDS)
-        .readTimeout(300, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .build()
-
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    // Argon aur Carbon ko hamesha ke liye block kar diya hai
+    private fun buildClient(timeoutMinutes: Int): OkHttpClient {
+        val safeMins = timeoutMinutes.coerceAtLeast(1).toLong()
+        return OkHttpClient.Builder()
+            .connectTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(120, TimeUnit.SECONDS)
+            .readTimeout(safeMins, TimeUnit.MINUTES)
+            .callTimeout(safeMins, TimeUnit.MINUTES)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    // Argon और Carbon हमेशा के लिए ब्लॉक हैं
     private val blockedKeywords = listOf(
         "argon", "carbon", "embedding", "imagen", "veo", "aqa", "tts", "whisper", "moderation"
     )
@@ -41,7 +45,6 @@ class GeminiEngine {
         return blockedKeywords.none { lower.contains(it) }
     }
 
-    // Key ke prefix se auto-detect karta hai ki kaunsa provider hai
     private fun detectProviderBaseUrl(apiKey: String): Pair<String, String> {
         val key = apiKey.trim()
         return when {
@@ -53,10 +56,14 @@ class GeminiEngine {
         }
     }
 
-    suspend fun fetchAvailableModels(apiKey: String): List<String> = withContext(Dispatchers.IO) {
+    suspend fun fetchAvailableModels(
+        apiKey: String,
+        timeoutMinutes: Int = 10
+    ): List<String> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isBlank()) return@withContext emptyList()
 
+        val client = buildClient(timeoutMinutes)
         val (providerType, baseUrl) = detectProviderBaseUrl(cleanKey)
 
         try {
@@ -84,7 +91,6 @@ class GeminiEngine {
                     list.distinct().sorted()
                 }
             } else {
-                // OpenRouter / Groq / OpenAI-compatible providers
                 val url = "$baseUrl/models"
                 val request = Request.Builder()
                     .url(url)
@@ -114,6 +120,7 @@ class GeminiEngine {
     suspend fun generateProjectFiles(
         apiKey: String,
         config: ProjectConfig,
+        timeoutMinutes: Int = 10,
         onLog: (String) -> Unit
     ): Pair<List<GeneratedFile>, String> {
         val isScriptMode = config.type == ProjectType.SCRIPT
@@ -185,6 +192,7 @@ class GeminiEngine {
             preferredModel = config.aiModel.id,
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
+            timeoutMinutes = timeoutMinutes,
             onLog = onLog
         )
 
@@ -196,6 +204,7 @@ class GeminiEngine {
         apiKey: String,
         config: ProjectConfig,
         existingFiles: List<GeneratedFile>,
+        timeoutMinutes: Int = 10,
         onLog: (String) -> Unit
     ): Pair<List<GeneratedFile>, String> {
         val systemPrompt = buildString {
@@ -239,6 +248,7 @@ class GeminiEngine {
             preferredModel = config.aiModel.id,
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
+            timeoutMinutes = timeoutMinutes,
             onLog = onLog
         )
 
@@ -251,6 +261,7 @@ class GeminiEngine {
         config: ProjectConfig,
         existingFiles: List<GeneratedFile>,
         errorLog: String,
+        timeoutMinutes: Int = 10,
         onLog: (String) -> Unit
     ): Pair<List<GeneratedFile>, String> {
         val systemPrompt = buildString {
@@ -298,6 +309,7 @@ class GeminiEngine {
             preferredModel = config.aiModel.id,
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
+            timeoutMinutes = timeoutMinutes,
             onLog = onLog
         )
 
@@ -310,12 +322,13 @@ class GeminiEngine {
         preferredModel: String,
         systemPrompt: String,
         userPrompt: String,
+        timeoutMinutes: Int,
         onLog: (String) -> Unit
     ): Pair<String, String> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
+        val client = buildClient(timeoutMinutes)
         val (providerType, baseUrl) = detectProviderBaseUrl(cleanKey)
 
-        // Agar OpenRouter / Groq / OpenAI key hai toh uske live models hi try honge
         val modelsToTry = if (providerType == "gemini") {
             buildList {
                 if (preferredModel.isNotBlank() && preferredModel != "auto" && isAllowedModel(preferredModel)) {
@@ -324,7 +337,7 @@ class GeminiEngine {
                 fallbackModels.forEach { if (!contains(it) && isAllowedModel(it)) add(it) }
             }
         } else {
-            val live = fetchAvailableModels(cleanKey)
+            val live = fetchAvailableModels(cleanKey, timeoutMinutes)
             if (preferredModel.isNotBlank() && preferredModel != "auto" && live.contains(preferredModel)) {
                 listOf(preferredModel) + live.filterNot { it == preferredModel }.take(5)
             } else {
@@ -336,7 +349,7 @@ class GeminiEngine {
 
         for (model in modelsToTry) {
             try {
-                onLog("Connecting to model: $model")
+                onLog("Connecting to model: $model (timeout:${timeoutMinutes}m)")
 
                 val text = if (providerType == "gemini") {
                     val url = "$baseUrl/models/$model:generateContent?key=$cleanKey"
