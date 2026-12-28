@@ -25,12 +25,13 @@ class GeminiEngine {
             .build()
     }
 
-    // Carbon और Argon पूरी तरह हटाए गए हैं
+    // Argon बंद है, Carbon चालू है
     private val blockedKeywords = listOf(
-        "carbon", "argon", "embedding", "imagen", "veo", "aqa", "tts", "whisper", "moderation"
+        "argon", "embedding", "imagen", "veo", "aqa", "tts", "whisper", "moderation"
     )
 
     private val geminiFallbackModels = listOf(
+        "gemini-4-carbon",
         "gemini-4-helium",
         "gemini-4-hydrogen",
         "gemini-3.8-flash",
@@ -58,16 +59,17 @@ class GeminiEngine {
             lower.contains("claude-fable-5.2") -> 2
             lower.contains("gpt-6.3-astra") -> 3
             lower.contains("gpt-6.2-sol") -> 4
-            lower.contains("helium") -> 5
-            lower.contains("hydrogen") -> 6
-            lower.contains("3.8-flash") -> 7
-            lower.contains("3.5-pro") && lower.contains("flash") -> 8
-            lower.contains("3.1-pro-preview") -> 9
-            lower.contains("qwen4-max") -> 10
-            lower.contains("kimi-k3.1-pro") -> 11
-            lower.contains("glm-5.4") -> 12
-            lower.contains("minimax-m4") -> 13
-            lower.contains("gemini-3") -> 15
+            lower.contains("carbon") -> 5
+            lower.contains("helium") -> 6
+            lower.contains("hydrogen") -> 7
+            lower.contains("3.8-flash") -> 8
+            lower.contains("3.5-pro") && lower.contains("flash") -> 9
+            lower.contains("3.1-pro-preview") -> 10
+            lower.contains("qwen4-max") -> 11
+            lower.contains("kimi-k3.1-pro") -> 12
+            lower.contains("glm-5.4") -> 13
+            lower.contains("minimax-m4") -> 14
+            lower.contains("gemini-3") -> 16
             lower.contains("pro") -> 25
             lower.contains("gemini-2.5") -> 30
             lower.contains("gemini-2.0") -> 35
@@ -91,7 +93,6 @@ class GeminiEngine {
         }
     }
 
-    // एक सिंगल key से सारे अवेलेबल मॉडल्स लाता है
     private suspend fun fetchModelsForSingleKey(
         apiKey: String,
         timeoutMinutes: Int
@@ -153,7 +154,6 @@ class GeminiEngine {
         }
     }
 
-    // दोनों Keys (Primary + Secondary) से एक साथ सारे मॉडल्स लाता है
     suspend fun fetchAllAvailableModels(
         primaryApiKey: String,
         secondaryApiKey: String = "",
@@ -388,10 +388,8 @@ class GeminiEngine {
         onLog: (String) -> Unit
     ): Pair<String, String> = withContext(Dispatchers.IO) {
         val client = buildClient(timeoutMinutes)
-        val targets = mutableListOf<Triple<String, String, String>>() // (apiKey, providerType, baseUrl, model)
-
         val keys = listOf(primaryApiKey.trim(), secondaryApiKey.trim()).filter { it.isNotBlank() }.distinct()
-        val keyModels = mutableListOf<Pair<String, String>>() // (key, model)
+        val keyModels = mutableListOf<Pair<String, String>>()
 
         for (k in keys) {
             val (pType, _) = detectProviderBaseUrl(k)
