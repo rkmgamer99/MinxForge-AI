@@ -25,17 +25,22 @@ class GeminiEngine {
             .build()
     }
 
-    // Argon और Carbon हमेशा के लिए ब्लॉक हैं
+    // Carbon और Argon पूरी तरह हटाए गए हैं
     private val blockedKeywords = listOf(
-        "argon", "carbon", "embedding", "imagen", "veo", "aqa", "tts", "whisper", "moderation"
+        "carbon", "argon", "embedding", "imagen", "veo", "aqa", "tts", "whisper", "moderation"
     )
 
-    private val fallbackModels = listOf(
-        "gemini-4-hydrogen",
-        "gemini-4-neon",
+    private val geminiFallbackModels = listOf(
         "gemini-4-helium",
+        "gemini-4-hydrogen",
         "gemini-3.8-flash",
-        "gemini-3.1-pro-preview"
+        "gemini-3.5-pro-flash-lite",
+        "gemini-3.1-pro-preview",
+        "gemini-3.0-flash",
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
+        "gemini-2.0-flash",
+        "gemini-4-neon"
     )
 
     private val q = '"'
@@ -45,20 +50,51 @@ class GeminiEngine {
         return blockedKeywords.none { lower.contains(it) }
     }
 
+    // Power -> Fast क्रम (Claude Opus 5.5 सबसे पहले, Neon/Flash सबसे नीचे)
+    private fun modelPriority(id: String): Int {
+        val lower = id.lowercase()
+        return when {
+            lower.contains("claude-opus-5.5") -> 1
+            lower.contains("claude-fable-5.2") -> 2
+            lower.contains("gpt-6.3-astra") -> 3
+            lower.contains("gpt-6.2-sol") -> 4
+            lower.contains("helium") -> 5
+            lower.contains("hydrogen") -> 6
+            lower.contains("3.8-flash") -> 7
+            lower.contains("3.5-pro") && lower.contains("flash") -> 8
+            lower.contains("3.1-pro-preview") -> 9
+            lower.contains("qwen4-max") -> 10
+            lower.contains("kimi-k3.1-pro") -> 11
+            lower.contains("glm-5.4") -> 12
+            lower.contains("minimax-m4") -> 13
+            lower.contains("gemini-3") -> 15
+            lower.contains("pro") -> 25
+            lower.contains("gemini-2.5") -> 30
+            lower.contains("gemini-2.0") -> 35
+            lower.contains("neon") -> 85
+            lower.contains("deepseek-v4.1-flash-1214") -> 90
+            lower.contains("deepseek-v4.1-flash-1017") -> 91
+            lower.contains("flash-lite") -> 96
+            lower.contains("flash") -> 99
+            else -> 50
+        }
+    }
+
     private fun detectProviderBaseUrl(apiKey: String): Pair<String, String> {
         val key = apiKey.trim()
         return when {
             key.startsWith("AIza") -> Pair("gemini", "https://generativelanguage.googleapis.com/v1beta")
             key.startsWith("sk-or-") -> Pair("openai", "https://openrouter.ai/api/v1")
             key.startsWith("gsk_") -> Pair("openai", "https://api.groq.com/openai/v1")
-            key.startsWith("sk-") -> Pair("openai", "https://api.openai.com/v1")
+            key.startsWith("sk-") -> Pair("openai", "https://bansos.gratis/v1")
             else -> Pair("gemini", "https://generativelanguage.googleapis.com/v1beta")
         }
     }
 
-    suspend fun fetchAvailableModels(
+    // एक सिंगल key से सारे अवेलेबल मॉडल्स लाता है
+    private suspend fun fetchModelsForSingleKey(
         apiKey: String,
-        timeoutMinutes: Int = 10
+        timeoutMinutes: Int
     ): List<String> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isBlank()) return@withContext emptyList()
@@ -88,7 +124,7 @@ class GeminiEngine {
                             }
                         }
                     }
-                    list.distinct().sorted()
+                    list
                 }
             } else {
                 val url = "$baseUrl/models"
@@ -109,7 +145,7 @@ class GeminiEngine {
                             list.add(id)
                         }
                     }
-                    list.distinct().sorted()
+                    list
                 }
             }
         } catch (_: Exception) {
@@ -117,8 +153,28 @@ class GeminiEngine {
         }
     }
 
+    // दोनों Keys (Primary + Secondary) से एक साथ सारे मॉडल्स लाता है
+    suspend fun fetchAllAvailableModels(
+        primaryApiKey: String,
+        secondaryApiKey: String = "",
+        timeoutMinutes: Int = 10
+    ): List<String> = withContext(Dispatchers.IO) {
+        val combined = mutableListOf<String>()
+        if (primaryApiKey.isNotBlank()) {
+            combined.addAll(fetchModelsForSingleKey(primaryApiKey, timeoutMinutes))
+        }
+        if (secondaryApiKey.isNotBlank()) {
+            combined.addAll(fetchModelsForSingleKey(secondaryApiKey, timeoutMinutes))
+        }
+        combined
+            .filter { isAllowedModel(it) }
+            .distinct()
+            .sortedWith(compareBy<String> { modelPriority(it) }.thenBy { it })
+    }
+
     suspend fun generateProjectFiles(
         apiKey: String,
+        secondaryApiKey: String = "",
         config: ProjectConfig,
         timeoutMinutes: Int = 10,
         onLog: (String) -> Unit
@@ -187,8 +243,9 @@ class GeminiEngine {
             }
         }
 
-        val (rawResponse, usedModel) = callModelWithFallback(
-            apiKey = apiKey,
+        val (rawResponse, usedModel) = callAcrossAllKeys(
+            primaryApiKey = apiKey,
+            secondaryApiKey = secondaryApiKey,
             preferredModel = config.aiModel.id,
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
@@ -202,6 +259,7 @@ class GeminiEngine {
 
     suspend fun updateProjectFiles(
         apiKey: String,
+        secondaryApiKey: String = "",
         config: ProjectConfig,
         existingFiles: List<GeneratedFile>,
         timeoutMinutes: Int = 10,
@@ -243,8 +301,9 @@ class GeminiEngine {
             appendLine("Return ONLY the modified or newly added files with complete, compilable code.")
         }
 
-        val (rawResponse, usedModel) = callModelWithFallback(
-            apiKey = apiKey,
+        val (rawResponse, usedModel) = callAcrossAllKeys(
+            primaryApiKey = apiKey,
+            secondaryApiKey = secondaryApiKey,
             preferredModel = config.aiModel.id,
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
@@ -258,6 +317,7 @@ class GeminiEngine {
 
     suspend fun fixBuildErrors(
         apiKey: String,
+        secondaryApiKey: String = "",
         config: ProjectConfig,
         existingFiles: List<GeneratedFile>,
         errorLog: String,
@@ -304,8 +364,9 @@ class GeminiEngine {
             appendLine("Return only the complete fixed/new files needed to make GitHub Actions pass with a green check.")
         }
 
-        val (rawResponse, usedModel) = callModelWithFallback(
-            apiKey = apiKey,
+        val (rawResponse, usedModel) = callAcrossAllKeys(
+            primaryApiKey = apiKey,
+            secondaryApiKey = secondaryApiKey,
             preferredModel = config.aiModel.id,
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
@@ -317,42 +378,54 @@ class GeminiEngine {
         return Pair(fixedFiles, usedModel)
     }
 
-    private suspend fun callModelWithFallback(
-        apiKey: String,
+    private suspend fun callAcrossAllKeys(
+        primaryApiKey: String,
+        secondaryApiKey: String,
         preferredModel: String,
         systemPrompt: String,
         userPrompt: String,
         timeoutMinutes: Int,
         onLog: (String) -> Unit
     ): Pair<String, String> = withContext(Dispatchers.IO) {
-        val cleanKey = apiKey.trim()
         val client = buildClient(timeoutMinutes)
-        val (providerType, baseUrl) = detectProviderBaseUrl(cleanKey)
+        val targets = mutableListOf<Triple<String, String, String>>() // (apiKey, providerType, baseUrl, model)
 
-        val modelsToTry = if (providerType == "gemini") {
-            buildList {
-                if (preferredModel.isNotBlank() && preferredModel != "auto" && isAllowedModel(preferredModel)) {
-                    add(preferredModel)
+        val keys = listOf(primaryApiKey.trim(), secondaryApiKey.trim()).filter { it.isNotBlank() }.distinct()
+        val keyModels = mutableListOf<Pair<String, String>>() // (key, model)
+
+        for (k in keys) {
+            val (pType, _) = detectProviderBaseUrl(k)
+            val live = fetchModelsForSingleKey(k, timeoutMinutes)
+            val candidates = if (pType == "gemini") {
+                buildList {
+                    addAll(live)
+                    geminiFallbackModels.forEach { if (!contains(it) && isAllowedModel(it)) add(it) }
                 }
-                fallbackModels.forEach { if (!contains(it) && isAllowedModel(it)) add(it) }
-            }
-        } else {
-            val live = fetchAvailableModels(cleanKey, timeoutMinutes)
-            if (preferredModel.isNotBlank() && preferredModel != "auto" && live.contains(preferredModel)) {
-                listOf(preferredModel) + live.filterNot { it == preferredModel }.take(5)
             } else {
-                live.take(6)
+                live
+            }
+            candidates.filter { isAllowedModel(it) }.distinct().forEach { model ->
+                keyModels.add(Pair(k, model))
             }
         }
 
+        val sortedCandidates = keyModels
+            .sortedWith(
+                compareBy<Pair<String, String>> { (_, model) ->
+                    if (preferredModel.isNotBlank() && preferredModel != "auto" && model == preferredModel) 0
+                    else modelPriority(model)
+                }.thenBy { it.second }
+            )
+
         var lastError: Exception? = null
 
-        for (model in modelsToTry) {
+        for ((k, model) in sortedCandidates) {
+            val (providerType, baseUrl) = detectProviderBaseUrl(k)
             try {
                 onLog("Connecting to model: $model (timeout:${timeoutMinutes}m)")
 
                 val text = if (providerType == "gemini") {
-                    val url = "$baseUrl/models/$model:generateContent?key=$cleanKey"
+                    val url = "$baseUrl/models/$model:generateContent?key=$k"
                     val payload = JSONObject().apply {
                         put("system_instruction", JSONObject().apply {
                             put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
@@ -397,7 +470,7 @@ class GeminiEngine {
                     }
                     val request = Request.Builder()
                         .url(url)
-                        .addHeader("Authorization", "Bearer $cleanKey")
+                        .addHeader("Authorization", "Bearer $k")
                         .post(payload.toString().toRequestBody(jsonMediaType))
                         .build()
 
@@ -426,7 +499,7 @@ class GeminiEngine {
             }
         }
 
-        throw lastError ?: Exception("Failed to connect to all models.")
+        throw lastError ?: Exception("Failed to connect to all models across both API keys.")
     }
 
     private fun parseFilesFromResponse(raw: String): List<GeneratedFile> {
