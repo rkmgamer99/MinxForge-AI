@@ -70,9 +70,7 @@ class GitHubEngine {
                 val obj = JSONObject(res.body?.string().orEmpty())
                 val actualName = obj.optString("name", repoName)
                 val htmlUrl = obj.optString("html_url", "https://github.com/$owner/$actualName")
-                if (!isUpdateMode) {
-                    throw Exception("Repository already exists.")
-                }
+                // Works for BOTH New Build and Update Mode without crashing
                 return@withContext Pair(actualName, htmlUrl)
             }
         }
@@ -92,12 +90,9 @@ class GitHubEngine {
         client.newCall(createReq).execute().use { res ->
             val body = res.body?.string().orEmpty()
             if (!res.isSuccessful) {
+                // If repo already exists (HTTP 422), reuse it in BOTH modes
                 if (res.code == 422 && body.contains("already exists", ignoreCase = true)) {
-                    if (isUpdateMode) {
-                        return@withContext Pair(repoName, "https://github.com/$owner/$repoName")
-                    } else {
-                        throw Exception("Repository already exists.")
-                    }
+                    return@withContext Pair(repoName, "https://github.com/$owner/$repoName")
                 }
                 throw Exception("Error creating repo: HTTP ${res.code} - $body")
             }
@@ -108,10 +103,6 @@ class GitHubEngine {
         }
     }
 
-    /**
-     * Auto-uploads a reusable generate-key.yml workflow so new Android repos
-     * can generate a fixed release keystore easily for seamless in-place updates.
-     */
     suspend fun ensureAutoSigningWorkflow(
         token: String,
         owner: String,
@@ -154,9 +145,6 @@ class GitHubEngine {
         )
     }
 
-    /**
-     * Fetches existing text files from a GitHub repo for Update Mode.
-     */
     suspend fun fetchRepoFiles(
         token: String,
         owner: String,
