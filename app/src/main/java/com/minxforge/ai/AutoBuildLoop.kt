@@ -83,7 +83,12 @@ class AutoBuildLoop(
             }
             addLog("GitHub login successful: $owner", LogLevel.SUCCESS)
 
-            val (rName, rUrl) = github.createOrGetRepo(ghToken, owner, config.projectName)
+            val (rName, rUrl) = github.createOrGetRepo(
+                token = ghToken,
+                owner = owner,
+                projectName = config.projectName,
+                isUpdateMode = config.isUpdateMode
+            )
             repoName = rName
             repoUrl = rUrl
             _state.value = _state.value.copy(repoName = repoName, repoUrl = repoUrl)
