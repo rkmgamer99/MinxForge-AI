@@ -169,7 +169,7 @@ private fun buildOneCommand(repoUrl: String): String {
     if (repoUrl.isBlank()) return ""
     val rawBase = repoUrl
         .trimEnd('/')
-        .replace("https://github.com/", "https://raw.githubusercontent.com/")
+        .replace("[https://github.com/](https://github.com/)", "[https://raw.githubusercontent.com/](https://raw.githubusercontent.com/)")
     return "curl -sSL $rawBase/main/install.sh | bash"
 }
 
@@ -196,7 +196,6 @@ fun MinxForgeApp(
         mutableStateOf(
             AppSettings(
                 geminiApiKey = prefs.getString("gemini_key", "") ?: "",
-                secondaryApiKey = prefs.getString("secondary_key", "") ?: "",
                 githubToken = prefs.getString("github_token", "") ?: "",
                 githubUsername = prefs.getString("github_user", "") ?: "",
                 maxRetries = prefs.getInt("max_retries", 6),
@@ -206,11 +205,10 @@ fun MinxForgeApp(
     }
 
     var availableModels by remember { mutableStateOf<List<String>>(emptyList()) }
-    LaunchedEffect(settings.geminiApiKey, settings.secondaryApiKey, settings.timeoutMinutes) {
-        if (settings.geminiApiKey.isNotBlank() || settings.secondaryApiKey.isNotBlank()) {
+    LaunchedEffect(settings.geminiApiKey, settings.timeoutMinutes) {
+        if (settings.geminiApiKey.isNotBlank()) {
             availableModels = geminiEngine.fetchAllAvailableModels(
                 primaryApiKey = settings.geminiApiKey,
-                secondaryApiKey = settings.secondaryApiKey,
                 timeoutMinutes = settings.timeoutMinutes
             )
         } else {
@@ -427,10 +425,10 @@ fun MinxForgeApp(
                         )
                     },
                     onStartBuild = {
-                        if ((settings.geminiApiKey.isBlank() && settings.secondaryApiKey.isBlank()) || settings.githubToken.isBlank()) {
+                        if (settings.geminiApiKey.isBlank() || settings.githubToken.isBlank()) {
                             Toast.makeText(
                                 context,
-                                "Please save at least one API Key and GitHub Token in Settings first!",
+                                "Please save your Gemini API Key and GitHub Token in Settings first!",
                                 Toast.LENGTH_LONG
                             ).show()
                             selectedTab = 3
@@ -517,7 +515,7 @@ fun MinxForgeApp(
                         settings = updated
                         prefs.edit()
                             .putString("gemini_key", updated.geminiApiKey.trim())
-                            .putString("secondary_key", updated.secondaryApiKey.trim())
+                            .remove("secondary_key")
                             .putString("github_token", updated.githubToken.trim())
                             .putString("github_user", updated.githubUsername.trim())
                             .putInt("max_retries", updated.maxRetries.coerceIn(1, 10))
@@ -691,16 +689,14 @@ fun BuildTab(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                AiModelOption.entries
-                    .filter { it != AiModelOption.ARGON }
-                    .forEach { option ->
-                        ChoiceChipBox(
-                            label = option.displayName,
-                            selected = config.aiModel == option,
-                            accent = NeonPurple,
-                            onClick = { onConfigChange(config.copy(aiModel = option)) }
-                        )
-                    }
+                AiModelOption.entries.forEach { option ->
+                    ChoiceChipBox(
+                        label = option.displayName,
+                        selected = config.aiModel == option,
+                        accent = NeonPurple,
+                        onClick = { onConfigChange(config.copy(aiModel = option)) }
+                    )
+                }
             }
             Spacer(Modifier.height(6.dp))
             Text(text = config.aiModel.description, fontSize = 11.sp, color = TextMuted)
@@ -708,7 +704,7 @@ fun BuildTab(
             if (availableModels.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Available on your API Keys (${availableModels.size}):",
+                    text = "Available on your API Key (${availableModels.size}):",
                     fontSize = 11.sp,
                     color = NeonCyan,
                     fontWeight = FontWeight.SemiBold
@@ -1009,7 +1005,6 @@ fun SettingsTab(
     onSave: (AppSettings) -> Unit
 ) {
     var geminiKey by remember { mutableStateOf(settings.geminiApiKey) }
-    var secondaryKey by remember { mutableStateOf(settings.secondaryApiKey) }
     var githubToken by remember { mutableStateOf(settings.githubToken) }
     var githubUser by remember { mutableStateOf(settings.githubUsername) }
     var maxRetries by remember { mutableStateOf(settings.maxRetries.toString()) }
@@ -1041,17 +1036,6 @@ fun SettingsTab(
                 onValueChange = { geminiKey = it },
                 label = { Text("Primary API Key (Gemini AIza...)") },
                 placeholder = { Text("AIza...") },
-                visualTransformation = if (showKeys) VisualTransformation.None else PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
-                value = secondaryKey,
-                onValueChange = { secondaryKey = it },
-                label = { Text("Secondary API Key (BANSOS / OpenRouter / Groq)") },
-                placeholder = { Text("sk-... or sk-or-... or gsk_...") },
                 visualTransformation = if (showKeys) VisualTransformation.None else PasswordVisualTransformation(),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
@@ -1102,7 +1086,6 @@ fun SettingsTab(
                 onSave(
                     settings.copy(
                         geminiApiKey = geminiKey,
-                        secondaryApiKey = secondaryKey,
                         githubToken = githubToken,
                         githubUsername = githubUser,
                         maxRetries = maxRetries.toIntOrNull()?.coerceIn(1, 10) ?: 6,
