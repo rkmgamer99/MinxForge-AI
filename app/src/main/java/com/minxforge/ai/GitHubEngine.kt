@@ -66,9 +66,10 @@ class GitHubEngine {
 
         client.newCall(checkReq).execute().use { res ->
             if (res.isSuccessful) {
-                val htmlUrl = JSONObject(res.body?.string().orEmpty())
-                    .optString("html_url", "https://github.com/$owner/$repoName")
-                return@withContext Pair(repoName, htmlUrl)
+                val obj = JSONObject(res.body?.string().orEmpty())
+                val actualName = obj.optString("name", repoName)
+                val htmlUrl = obj.optString("html_url", "https://github.com/$owner/$actualName")
+                return@withContext Pair(actualName, htmlUrl)
             }
         }
 
@@ -87,11 +88,16 @@ class GitHubEngine {
         client.newCall(createReq).execute().use { res ->
             val body = res.body?.string().orEmpty()
             if (!res.isSuccessful) {
+                // If repo already exists (HTTP 422), return it instead of crashing
+                if (res.code == 422 && body.contains("already exists", ignoreCase = true)) {
+                    return@withContext Pair(repoName, "https://github.com/$owner/$repoName")
+                }
                 throw Exception("Error creating repo: HTTP ${res.code} - $body")
             }
-            val htmlUrl = JSONObject(body)
-                .optString("html_url", "https://github.com/$owner/$repoName")
-            Pair(repoName, htmlUrl)
+            val obj = JSONObject(body)
+            val actualName = obj.optString("name", repoName)
+            val htmlUrl = obj.optString("html_url", "https://github.com/$owner/$actualName")
+            Pair(actualName, htmlUrl)
         }
     }
 
