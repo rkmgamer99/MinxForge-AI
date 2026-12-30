@@ -25,37 +25,22 @@ class GeminiEngine {
             .build()
     }
 
-    // सिर्फ़ Argon बंद है — Carbon और बाकी सारे मॉडल्स चालू हैं
+    // Carbon aur Argon dono band hain
     private val blockedKeywords = listOf(
-        "argon", "embedding", "imagen", "veo", "aqa", "tts", "whisper", "moderation"
+        "argon", "carbon", "embedding", "imagen", "veo", "aqa", "tts", "whisper", "moderation"
     )
 
     private val geminiFallbackModels = listOf(
-        "gemini-4-carbon",
         "gemini-4-helium",
         "gemini-4-hydrogen",
         "gemini-3.8-flash",
         "gemini-3.5-pro-flash-lite",
         "gemini-3.1-pro-preview",
+        "gemini-4-neon",
         "gemini-3.0-flash",
         "gemini-2.5-flash",
         "gemini-2.5-pro",
-        "gemini-2.0-flash",
-        "gemini-4-neon"
-    )
-
-    private val bansosFallbackModels = listOf(
-        "claude-opus-5.5",
-        "claude-fable-5.2",
-        "gpt-6.3-astra",
-        "gpt-6.2-sol",
-        "gemini-4-carbon",
-        "qwen4-max",
-        "kimi-k3.1-pro",
-        "glm-5.4",
-        "minimax-m4",
-        "deepseek-v4.1-flash-1214",
-        "deepseek-v4.1-flash-1017"
+        "gemini-2.0-flash"
     )
 
     private val q = '"'
@@ -65,45 +50,26 @@ class GeminiEngine {
         return blockedKeywords.none { lower.contains(it) }
     }
 
-    // Power -> Fast क्रम (Claude Opus 5.5 सबसे पहले, Neon और Flash सबसे नीचे)
+    // Exact line-by-line priority order
     private fun modelPriority(id: String): Int {
         val lower = id.lowercase()
         return when {
-            lower.contains("claude-opus-5.5") -> 1
-            lower.contains("claude-fable-5.2") -> 2
-            lower.contains("gpt-6.3-astra") -> 3
-            lower.contains("gpt-6.2-sol") -> 4
-            lower.contains("carbon") -> 5
-            lower.contains("helium") -> 6
-            lower.contains("hydrogen") -> 7
-            lower.contains("qwen4-max") -> 8
-            lower.contains("kimi-k3.1-pro") -> 9
-            lower.contains("glm-5.4") -> 10
-            lower.contains("minimax-m4") -> 11
-            lower.contains("3.8-flash") -> 12
-            lower.contains("3.5-pro") && lower.contains("flash") -> 13
-            lower.contains("3.1-pro-preview") -> 14
-            lower.contains("gemini-3") -> 15
-            lower.contains("gemini-2.5-pro") -> 20
-            lower.contains("gemini-2.5-flash") -> 21
-            lower.contains("gemini-2.0") -> 22
-            lower.contains("neon") -> 85
-            lower.contains("deepseek-v4.1-flash-1214") -> 90
-            lower.contains("deepseek-v4.1-flash-1017") -> 91
+            lower.contains("helium") -> 1
+            lower.contains("hydrogen") -> 2
+            lower.contains("3.8-flash") -> 3
+            lower.contains("3.5-pro") && lower.contains("flash") -> 4
+            lower.contains("3.5-flashlight") -> 4
+            lower.contains("3.1-pro-preview") -> 5
+            lower.contains("3.1-flash-pro") -> 5
+            lower.contains("neon") -> 6
+            lower.contains("gemini-3.0-flash") -> 7
+            lower.contains("gemini-3") -> 8
+            lower.contains("gemini-2.5-flash") -> 9
+            lower.contains("gemini-2.5-pro") -> 10
+            lower.contains("gemini-2.0") -> 11
             lower.contains("flash-lite") -> 96
             lower.contains("flash") -> 99
             else -> 50
-        }
-    }
-
-    private fun detectProviderBaseUrl(apiKey: String): Pair<String, String> {
-        val key = apiKey.trim()
-        return when {
-            key.startsWith("AIza") -> Pair("gemini", "https://generativelanguage.googleapis.com/v1beta")
-            key.startsWith("sk-or-") -> Pair("openai", "https://openrouter.ai/api/v1")
-            key.startsWith("gsk_") -> Pair("openai", "https://api.groq.com/openai/v1")
-            key.startsWith("sk-") -> Pair("openai", "https://bansos.gratis/v1")
-            else -> Pair("gemini", "https://generativelanguage.googleapis.com/v1beta")
         }
     }
 
@@ -115,53 +81,30 @@ class GeminiEngine {
         if (cleanKey.isBlank()) return@withContext emptyList()
 
         val client = buildClient(timeoutMinutes)
-        val (providerType, baseUrl) = detectProviderBaseUrl(cleanKey)
+        val baseUrl = "https://generativelanguage.googleapis.com/v1beta"
 
         try {
-            if (providerType == "gemini") {
-                val url = "$baseUrl/models?key=$cleanKey"
-                val request = Request.Builder().url(url).get().build()
-                client.newCall(request).execute().use { res ->
-                    if (!res.isSuccessful) return@withContext emptyList()
-                    val arr = JSONObject(res.body?.string().orEmpty()).optJSONArray("models")
-                        ?: return@withContext emptyList()
-                    val list = mutableListOf<String>()
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val methods = obj.optJSONArray("supportedGenerationMethods")
-                        val canGenerate = (0 until (methods?.length() ?: 0)).any {
-                            methods?.optString(it) == "generateContent"
-                        }
-                        if (canGenerate) {
-                            val name = obj.optString("name", "").removePrefix("models/")
-                            if (name.startsWith("gemini-") && isAllowedModel(name)) {
-                                list.add(name)
-                            }
+            val url = "$baseUrl/models?key=$cleanKey"
+            val request = Request.Builder().url(url).get().build()
+            client.newCall(request).execute().use { res ->
+                if (!res.isSuccessful) return@withContext emptyList()
+                val arr = JSONObject(res.body?.string().orEmpty()).optJSONArray("models")
+                    ?: return@withContext emptyList()
+                val list = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val methods = obj.optJSONArray("supportedGenerationMethods")
+                    val canGenerate = (0 until (methods?.length() ?: 0)).any {
+                        methods?.optString(it) == "generateContent"
+                    }
+                    if (canGenerate) {
+                        val name = obj.optString("name", "").removePrefix("models/")
+                        if (name.startsWith("gemini-") && isAllowedModel(name)) {
+                            list.add(name)
                         }
                     }
-                    list
                 }
-            } else {
-                val url = "$baseUrl/models"
-                val request = Request.Builder()
-                    .url(url)
-                    .addHeader("Authorization", "Bearer $cleanKey")
-                    .get()
-                    .build()
-                client.newCall(request).execute().use { res ->
-                    if (!res.isSuccessful) return@withContext emptyList()
-                    val arr = JSONObject(res.body?.string().orEmpty()).optJSONArray("data")
-                        ?: return@withContext emptyList()
-                    val list = mutableListOf<String>()
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val id = obj.optString("id", "").trim()
-                        if (id.isNotBlank() && isAllowedModel(id)) {
-                            list.add(id)
-                        }
-                    }
-                    list
-                }
+                list
             }
         } catch (_: Exception) {
             emptyList()
@@ -170,15 +113,11 @@ class GeminiEngine {
 
     suspend fun fetchAllAvailableModels(
         primaryApiKey: String,
-        secondaryApiKey: String = "",
         timeoutMinutes: Int = 10
     ): List<String> = withContext(Dispatchers.IO) {
         val combined = mutableListOf<String>()
         if (primaryApiKey.isNotBlank()) {
             combined.addAll(fetchModelsForSingleKey(primaryApiKey, timeoutMinutes))
-        }
-        if (secondaryApiKey.isNotBlank()) {
-            combined.addAll(fetchModelsForSingleKey(secondaryApiKey, timeoutMinutes))
         }
         combined
             .filter { isAllowedModel(it) }
@@ -188,7 +127,6 @@ class GeminiEngine {
 
     suspend fun generateProjectFiles(
         apiKey: String,
-        secondaryApiKey: String = "",
         config: ProjectConfig,
         timeoutMinutes: Int = 10,
         onLog: (String) -> Unit
@@ -257,9 +195,8 @@ class GeminiEngine {
             }
         }
 
-        val (rawResponse, usedModel) = callAcrossAllKeys(
-            primaryApiKey = apiKey,
-            secondaryApiKey = secondaryApiKey,
+        val (rawResponse, usedModel) = callGeminiModels(
+            apiKey = apiKey,
             preferredModel = config.aiModel.id,
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
@@ -273,7 +210,6 @@ class GeminiEngine {
 
     suspend fun updateProjectFiles(
         apiKey: String,
-        secondaryApiKey: String = "",
         config: ProjectConfig,
         existingFiles: List<GeneratedFile>,
         timeoutMinutes: Int = 10,
@@ -315,9 +251,8 @@ class GeminiEngine {
             appendLine("Return ONLY the modified or newly added files with complete, compilable code.")
         }
 
-        val (rawResponse, usedModel) = callAcrossAllKeys(
-            primaryApiKey = apiKey,
-            secondaryApiKey = secondaryApiKey,
+        val (rawResponse, usedModel) = callGeminiModels(
+            apiKey = apiKey,
             preferredModel = config.aiModel.id,
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
@@ -331,7 +266,6 @@ class GeminiEngine {
 
     suspend fun fixBuildErrors(
         apiKey: String,
-        secondaryApiKey: String = "",
         config: ProjectConfig,
         existingFiles: List<GeneratedFile>,
         errorLog: String,
@@ -378,9 +312,8 @@ class GeminiEngine {
             appendLine("Return only the complete fixed/new files needed to make GitHub Actions pass with a green check.")
         }
 
-        val (rawResponse, usedModel) = callAcrossAllKeys(
-            primaryApiKey = apiKey,
-            secondaryApiKey = secondaryApiKey,
+        val (rawResponse, usedModel) = callGeminiModels(
+            apiKey = apiKey,
             preferredModel = config.aiModel.id,
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
@@ -392,115 +325,70 @@ class GeminiEngine {
         return Pair(fixedFiles, usedModel)
     }
 
-    private suspend fun callAcrossAllKeys(
-        primaryApiKey: String,
-        secondaryApiKey: String,
+    private suspend fun callGeminiModels(
+        apiKey: String,
         preferredModel: String,
         systemPrompt: String,
         userPrompt: String,
         timeoutMinutes: Int,
         onLog: (String) -> Unit
     ): Pair<String, String> = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
         val client = buildClient(timeoutMinutes)
-        val keys = listOf(primaryApiKey.trim(), secondaryApiKey.trim()).filter { it.isNotBlank() }.distinct()
-        val keyModels = mutableListOf<Pair<String, String>>()
+        val baseUrl = "https://generativelanguage.googleapis.com/v1beta"
 
-        for (k in keys) {
-            val (pType, _) = detectProviderBaseUrl(k)
-            val live = fetchModelsForSingleKey(k, timeoutMinutes)
-            val candidates = if (pType == "gemini") {
-                buildList {
-                    addAll(live)
-                    geminiFallbackModels.forEach { if (!contains(it) && isAllowedModel(it)) add(it) }
-                }
-            } else {
-                buildList {
-                    addAll(live)
-                    bansosFallbackModels.forEach { if (!contains(it) && isAllowedModel(it)) add(it) }
-                }
-            }
-            candidates.filter { isAllowedModel(it) }.distinct().forEach { model ->
-                keyModels.add(Pair(k, model))
-            }
+        val live = fetchModelsForSingleKey(cleanKey, timeoutMinutes)
+        val candidates = buildList {
+            addAll(live)
+            geminiFallbackModels.forEach { if (!contains(it) && isAllowedModel(it)) add(it) }
         }
-
-        val sortedCandidates = keyModels
+            .filter { isAllowedModel(it) }
+            .distinct()
             .sortedWith(
-                compareBy<Pair<String, String>> { (_, model) ->
+                compareBy<String> { model ->
                     if (preferredModel.isNotBlank() && preferredModel != "auto" && model == preferredModel) 0
                     else modelPriority(model)
-                }.thenBy { it.second }
+                }.thenBy { it }
             )
 
         var lastError: Exception? = null
 
-        for ((k, model) in sortedCandidates) {
-            val (providerType, baseUrl) = detectProviderBaseUrl(k)
+        for (model in candidates) {
             try {
                 onLog("Connecting to model: $model (timeout:${timeoutMinutes}m)")
 
-                val text = if (providerType == "gemini") {
-                    val url = "$baseUrl/models/$model:generateContent?key=$k"
-                    val payload = JSONObject().apply {
-                        put("system_instruction", JSONObject().apply {
-                            put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
-                        })
-                        put("contents", JSONArray().put(JSONObject().apply {
-                            put("role", "user")
-                            put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
-                        }))
-                        put("generationConfig", JSONObject().apply {
-                            put("temperature", 0.2)
-                            put("responseMimeType", "application/json")
-                        })
-                    }
-                    val request = Request.Builder()
-                        .url(url)
-                        .post(payload.toString().toRequestBody(jsonMediaType))
-                        .build()
-
-                    client.newCall(request).execute().use { response ->
-                        val body = response.body?.string().orEmpty()
-                        if (!response.isSuccessful) {
-                            throw Exception("HTTP " + response.code + ": " + body.take(300))
-                        }
-                        JSONObject(body)
-                            .optJSONArray("candidates")
-                            ?.optJSONObject(0)
-                            ?.optJSONObject("content")
-                            ?.optJSONArray("parts")
-                            ?.optJSONObject(0)
-                            ?.optString("text", "")
-                            .orEmpty()
-                    }
-                } else {
-                    val url = "$baseUrl/chat/completions"
-                    val payload = JSONObject().apply {
-                        put("model", model)
+                val url = "$baseUrl/models/$model:generateContent?key=$cleanKey"
+                val payload = JSONObject().apply {
+                    put("system_instruction", JSONObject().apply {
+                        put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
+                    })
+                    put("contents", JSONArray().put(JSONObject().apply {
+                        put("role", "user")
+                        put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
+                    }))
+                    put("generationConfig", JSONObject().apply {
                         put("temperature", 0.2)
-                        put("messages", JSONArray().apply {
-                            put(JSONObject().put("role", "system").put("content", systemPrompt))
-                            put(JSONObject().put("role", "user").put("content", userPrompt))
-                        })
-                    }
-                    val request = Request.Builder()
-                        .url(url)
-                        .addHeader("Authorization", "Bearer $k")
-                        .post(payload.toString().toRequestBody(jsonMediaType))
-                        .build()
+                        put("responseMimeType", "application/json")
+                    })
+                }
+                val request = Request.Builder()
+                    .url(url)
+                    .post(payload.toString().toRequestBody(jsonMediaType))
+                    .build()
 
-                    client.newCall(request).execute().use { response ->
-                        val body = response.body?.string().orEmpty()
-                        if (!response.isSuccessful) {
-                            throw Exception("HTTP " + response.code + ": " + body.take(300))
-                        }
-                        JSONObject(body)
-                            .optJSONArray("choices")
-                            ?.optJSONObject(0)
-                            ?.optJSONObject("message")
-                            ?.optString("content", "")
-                            .orEmpty()
+                val text = client.newCall(request).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        throw Exception("HTTP " + response.code + ": " + body.take(300))
                     }
+                    JSONObject(body)
+                        .optJSONArray("candidates")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("content")
+                        ?.optJSONArray("parts")
+                        ?.optJSONObject(0)
+                        ?.optString("text", "")
+                        .orEmpty()
                 }
 
                 if (text.isBlank()) {
@@ -514,7 +402,7 @@ class GeminiEngine {
             }
         }
 
-        throw lastError ?: Exception("Failed to connect to all models across both API keys.")
+        throw lastError ?: Exception("Failed to connect to all Gemini models.")
     }
 
     private fun parseFilesFromResponse(raw: String): List<GeneratedFile> {
