@@ -54,13 +54,12 @@ class AutoBuildLoop(
         onHistoryUpdate: (ProjectHistoryItem) -> Unit = {}
     ) {
         val primaryKey = settings.geminiApiKey.trim()
-        val secondaryKey = settings.secondaryApiKey.trim()
         val ghToken = settings.githubToken.trim()
         val timeoutMins = settings.timeoutMinutes.coerceAtLeast(1)
 
-        if ((primaryKey.isEmpty() && secondaryKey.isEmpty()) || ghToken.isEmpty()) {
+        if (primaryKey.isEmpty() || ghToken.isEmpty()) {
             updateStatus(BuildStatus.FAILED, "API Key or GitHub Token is missing!", 0f)
-            addLog("ERROR: Please save at least one API Key and GitHub Token in Settings.", LogLevel.ERROR)
+            addLog("ERROR: Please save your Gemini API Key and GitHub Token in Settings.", LogLevel.ERROR)
             return
         }
 
@@ -96,13 +95,12 @@ class AutoBuildLoop(
             if (config.isUpdateMode) {
                 updateStatus(BuildStatus.GENERATING_CODE, "Fetching existing repo files...", 0.15f)
                 val existingFiles = github.fetchRepoFiles(ghToken, owner, repoName)
-                addLog("Fetched ${existingFiles.size} existing files from$repoName", LogLevel.INFO)
+                addLog("Fetched ${existingFiles.size} existing files from $repoName", LogLevel.INFO)
 
                 currentFiles.addAll(existingFiles)
                 updateStatus(BuildStatus.GENERATING_CODE, "AI is applying your updates...", 0.25f)
                 val (updated, used) = gemini.updateProjectFiles(
                     apiKey = primaryKey,
-                    secondaryApiKey = secondaryKey,
                     config = config,
                     existingFiles = existingFiles,
                     timeoutMinutes = timeoutMins,
@@ -118,14 +116,13 @@ class AutoBuildLoop(
                     val idx = currentFiles.indexOfFirst { it.path == u.path }
                     if (idx >= 0) currentFiles[idx] = u else currentFiles.add(u)
                 }
-                addLog("${updated.size} files updated! (Model:$modelUsed)", LogLevel.SUCCESS)
+                addLog("${updated.size} files updated! (Model: $modelUsed)", LogLevel.SUCCESS)
             } else {
                 updateStatus(BuildStatus.GENERATING_CODE, "AI is generating project code...", 0.15f)
-                addLog("Selecting model: ${config.aiModel.displayName} (Timeout:${timeoutMins}m)", LogLevel.INFO)
+                addLog("Selecting model: ${config.aiModel.displayName} (Timeout: ${timeoutMins}m)", LogLevel.INFO)
 
                 val (initialFiles, used) = gemini.generateProjectFiles(
                     apiKey = primaryKey,
-                    secondaryApiKey = secondaryKey,
                     config = config,
                     timeoutMinutes = timeoutMins,
                     onLog = { msg -> addLog(msg, LogLevel.INFO) }
@@ -136,7 +133,7 @@ class AutoBuildLoop(
                 filesToUpload = initialFiles
                 modelUsed = used
                 currentFiles.addAll(initialFiles)
-                addLog("${initialFiles.size} files generated! (Model:$modelUsed)", LogLevel.SUCCESS)
+                addLog("${initialFiles.size} files generated! (Model: $modelUsed)", LogLevel.SUCCESS)
             }
 
             val previewFile = currentFiles.firstOrNull {
@@ -256,7 +253,6 @@ class AutoBuildLoop(
                     if (!currentCoroutineContext().isActive) return
                     val (filesResult, modelResult) = gemini.fixBuildErrors(
                         apiKey = primaryKey,
-                        secondaryApiKey = secondaryKey,
                         config = config,
                         existingFiles = currentFiles,
                         errorLog = errorLog,
@@ -292,7 +288,7 @@ class AutoBuildLoop(
                         repo = repoName,
                         path = fixed.path,
                         content = fixed.content,
-                        commitMessage = "MinxForge AI Auto-Fix #$attempt:${fixed.path}"
+                        commitMessage = "MinxForge AI Auto-Fix #$attempt: ${fixed.path}"
                     )
                     addLog("Fix uploaded: ${fixed.path}", LogLevel.FIX)
                     delay(150)
