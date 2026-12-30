@@ -50,7 +50,8 @@ class GitHubEngine {
     suspend fun createOrGetRepo(
         token: String,
         owner: String,
-        projectName: String
+        projectName: String,
+        isUpdateMode: Boolean = false
     ): Pair<String, String> = withContext(Dispatchers.IO) {
         val repoName = projectName
             .trim()
@@ -69,6 +70,9 @@ class GitHubEngine {
                 val obj = JSONObject(res.body?.string().orEmpty())
                 val actualName = obj.optString("name", repoName)
                 val htmlUrl = obj.optString("html_url", "https://github.com/$owner/$actualName")
+                if (!isUpdateMode) {
+                    throw Exception("Repository already exists.")
+                }
                 return@withContext Pair(actualName, htmlUrl)
             }
         }
@@ -88,9 +92,12 @@ class GitHubEngine {
         client.newCall(createReq).execute().use { res ->
             val body = res.body?.string().orEmpty()
             if (!res.isSuccessful) {
-                // If repo already exists (HTTP 422), return it instead of crashing
                 if (res.code == 422 && body.contains("already exists", ignoreCase = true)) {
-                    return@withContext Pair(repoName, "https://github.com/$owner/$repoName")
+                    if (isUpdateMode) {
+                        return@withContext Pair(repoName, "https://github.com/$owner/$repoName")
+                    } else {
+                        throw Exception("Repository already exists.")
+                    }
                 }
                 throw Exception("Error creating repo: HTTP ${res.code} - $body")
             }
