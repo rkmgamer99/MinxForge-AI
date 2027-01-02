@@ -45,6 +45,36 @@ class GeminiEngine {
 
     private val q = '"'
 
+    // प्रॉम्प्ट से सभी YouTube लिंक (watch, shorts, youtu.be) निकालने के लिए Regex
+    private val youtubeUrlRegex = Regex(
+        """https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?v=|shorts/)|youtu\.be/)[A-Za-z0-9_-]{11}(?:[?&][^\s]*)?"""
+    )
+
+    private fun extractYouTubeLinks(text: String): List<String> {
+        return youtubeUrlRegex.findAll(text)
+            .map { it.value.trimEnd('.', ',', ';', ')', ']') }
+            .distinct()
+            .toList()
+    }
+
+    private fun buildUserParts(userPrompt: String, youtubeLinks: List<String>, includeVideos: Boolean): JSONArray {
+        val partsArray = JSONArray()
+        if (includeVideos && youtubeLinks.isNotEmpty()) {
+            for (videoUrl in youtubeLinks) {
+                partsArray.put(
+                    JSONObject().apply {
+                        put("fileData", JSONObject().apply {
+                            put("fileUri", videoUrl)
+                            put("mimeType", "video/*")
+                        })
+                    }
+                )
+            }
+        }
+        partsArray.put(JSONObject().put("text", userPrompt))
+        return partsArray
+    }
+
     private fun isAllowedModel(name: String): Boolean {
         val lower = name.lowercase()
         return blockedKeywords.none { lower.contains(it) }
@@ -136,6 +166,7 @@ class GeminiEngine {
 
         val systemPrompt = buildString {
             appendLine("You are MinxForge AI, a senior software architect and autonomous build engineer.")
+            appendLine("If YouTube video(s) are attached via fileData, analyze every visual UI element, animation, screen, voice feature, permission, and workflow shown in the video(s) carefully and implement them completely.")
             appendLine("Plan the architecture carefully before writing code.")
             if (isScriptMode) {
                 appendLine("Generate a complete, production-ready, self-contained ONE-COMMAND Linux installer script named 'install.sh'.")
@@ -217,6 +248,7 @@ class GeminiEngine {
     ): Pair<List<GeneratedFile>, String> {
         val systemPrompt = buildString {
             appendLine("You are MinxForge AI, a senior software engineer updating an existing project.")
+            appendLine("If YouTube video(s) are attached via fileData, analyze them carefully and apply the requested features/UI changes from the video(s).")
             appendLine("Read the existing project files carefully and apply ONLY the requested updates while keeping all other working features intact.")
             appendLine("Return the FULL updated content for every file you modify or add.")
             appendLine("If this is an Android app, preserve the existing applicationId and signingConfigs so updates install seamlessly without uninstalling.")
@@ -337,6 +369,12 @@ class GeminiEngine {
         val client = buildClient(timeoutMinutes)
         val baseUrl = "https://generativelanguage.googleapis.com/v1beta"
 
+        // प्रॉम्प्ट में मौजूद सभी YouTube लिंक्स निकालना
+        val youtubeLinks = extractYouTubeLinks(userPrompt)
+        if (youtubeLinks.isNotEmpty()) {
+            onLog("Detected ${youtubeLinks.size} YouTube video link(s):${youtubeLinks.joinToString(", ")}")
+        }
+
         val live = fetchModelsForSingleKey(cleanKey, timeoutMinutes)
         val candidates = buildList {
             addAll(live)
@@ -355,16 +393,22 @@ class GeminiEngine {
 
         for (model in candidates) {
             try {
-                onLog("Connecting to model: $model (timeout:${timeoutMinutes}m)")
+                val videoTag = if (youtubeLinks.isNotEmpty()) " + ${youtubeLinks.size} video(s)" else ""
+                onLog("Connecting to model: $model$videoTag (timeout:${timeoutMinutes}m)")
 
                 val url = "$baseUrl/models/$model:generateContent?key=$cleanKey"
+                val userParts = buildUserParts(
+                    userPrompt = userPrompt,
+                    youtubeLinks = youtubeLinks,
+                    includeVideos = youtubeLinks.isNotEmpty()
+                )
                 val payload = JSONObject().apply {
                     put("system_instruction", JSONObject().apply {
                         put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
                     })
                     put("contents", JSONArray().put(JSONObject().apply {
                         put("role", "user")
-                        put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
+                        put("parts", userParts)
                     }))
                     put("generationConfig", JSONObject().apply {
                         put("temperature", 0.2)
